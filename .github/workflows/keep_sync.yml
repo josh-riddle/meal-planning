@@ -1,0 +1,36 @@
+name: Sync Recipes to Keep & Sheet
+
+on:
+  schedule:
+    # Runs every Sunday at 8:00 AM CST (14:00 UTC)
+    - cron: '0 14 * * 0'
+  workflow_dispatch: # Triggered on-demand by the PWA's "Push Batch to Keep" button
+
+jobs:
+  sync-recipes:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Keep & Sheet recipe sync
+        env:
+          GOOGLE_EMAIL: ${{ secrets.GOOGLE_EMAIL }}
+          GKEEP_MASTER_TOKEN: ${{ secrets.GKEEP_MASTER_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
+          APPS_SCRIPT_SECRET: ${{ secrets.APPS_SCRIPT_SECRET }}
+          MEAL_IDEAS_TITLE: "Meal Ideas"
+          SHOPPING_LIST_TITLE: "Shopping List"
+          CHECK_PROCESSED_RECIPES: "true"
+        run: python sync_recipes.py
