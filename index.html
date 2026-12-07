@@ -689,11 +689,54 @@
     }
 
     // Trigger camera/gallery chooser for scanning a new recipe
+    function ensureSourcePickerModal() {
+      let modal = document.getElementById('source-picker-modal');
+      if (modal) return modal;
+
+      modal = document.createElement('div');
+      modal.id = 'source-picker-modal';
+      modal.className = 'fixed inset-0 z-[55] hidden bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4';
+      modal.onclick = (e) => { if (e.target === modal) closeSourcePicker(); };
+      modal.innerHTML = `
+        <div class="bg-kitchen-surface border-t sm:border border-kitchen-border w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-4 space-y-3 shadow-2xl animate-slide-up">
+          <div class="flex items-center justify-between px-1">
+            <h3 id="source-picker-title" class="text-sm font-bold text-white">Scan Recipe</h3>
+            <button type="button" onclick="closeSourcePicker()" class="w-8 h-8 rounded-full bg-kitchen-elevated text-zinc-400 hover:text-white flex items-center justify-center">✕</button>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <button type="button" onclick="selectImageSource('camera')" class="p-4 rounded-2xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 flex flex-col items-center justify-center gap-2 text-amber-400 active:scale-95 transition">
+              <span class="text-xl">📷</span>
+              <span class="text-xs font-bold">Take Photo</span>
+            </button>
+            <button type="button" onclick="selectImageSource('gallery')" class="p-4 rounded-2xl bg-kitchen-elevated hover:bg-zinc-700 border border-kitchen-border flex flex-col items-center justify-center gap-2 text-zinc-200 active:scale-95 transition">
+              <span class="text-xl">🖼️</span>
+              <span class="text-xs font-bold">Photo Gallery</span>
+            </button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      return modal;
+    }
+
     function triggerRecipeScan() {
       state.pickerMode = 'scan';
       state.appendScanMode = false;
+      const modal = ensureSourcePickerModal();
       document.getElementById('source-picker-title').textContent = 'Scan Recipe';
-      document.getElementById('source-picker-modal').classList.remove('hidden');
+      modal.classList.remove('hidden');
+    }
+
+    function openAddAnotherPagePicker() {
+      state.pickerMode = 'scan';
+      state.appendScanMode = true;
+      const modal = ensureSourcePickerModal();
+      document.getElementById('source-picker-title').textContent = 'Add Next Page';
+      modal.classList.remove('hidden');
+    }
+
+    function closeSourcePicker() {
+      document.getElementById('source-picker-modal')?.classList.add('hidden');
     }
 
     function openAddAnotherPagePicker() {
@@ -890,172 +933,8 @@
     function triggerCoverPhotoUpload(recipeId) {
       state.pendingCoverRecipeId = recipeId;
       state.pickerMode = 'cover';
+      const modal = ensureSourcePickerModal();
       document.getElementById('source-picker-title').textContent = 'Update Dish Photo';
-      document.getElementById('source-picker-modal').classList.remove('hidden');
-    }
-
-    async function uploadCompressedCoverPhoto(compressed) {
-      const recipeId = state.pendingCoverRecipeId;
-      if (!recipeId) return;
-
-      try {
-        showToast('Uploading dish photo...', 'info');
-        const data = await postToAppsScript({
-          action: 'upload_recipe_photo',
-          recipe_id: recipeId,
-          image_base64: compressed.base64,
-          mime_type: compressed.mimeType
-        });
-
-        if (!data.ok || !data.image_url) {
-          throw new Error(data.error || 'Failed to upload dish photo');
-        }
-
-        const idx = state.recipes.findIndex(r => String(r.Recipe_ID) === String(recipeId));
-        if (idx !== -1) {
-          state.recipes[idx].Image_URL = data.image_url;
-          saveLocalCache();
-          render();
-          if (!document.getElementById('recipe-modal').classList.contains('hidden')) {
-            openRecipeModal(recipeId);
-          }
-        }
-        showToast('Cover photo updated!', 'success');
-      } catch (err) {
-        showToast(`Photo upload failed: ${err.message}`, 'error');
-      } finally {
-        state.pendingCoverRecipeId = null;
-      }
-    }
-
-    async function handleCoverPhotoSelected(event) {
-      const file = event.target.files?.[0];
-      if (!file || !state.pendingCoverRecipeId) return;
-
-      try {
-        const compressed = await compressImageFile(file, 1000, 0.84);
-        await uploadCompressedCoverPhoto(compressed);
-      } catch (err) {
-        showToast(`Photo upload failed: ${err.message}`, 'error');
-      }
-    }
-
-    // Navigation & Filtering
-    function switchTab(tab) {
-      state.activeTab = tab;
-      render();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-
-    function setVaultFilter(filter) {
-      state.vaultFilter = filter;
-      render();
-    }
-
-    function handleSearchInput(val) {
-      state.searchQuery = val;
-      renderVaultListOnly();
-    }
-
-    // Cooking Mode & Recipe Detail Modal
-    function openRecipeModal(recipeId) {
-      const recipe = state.recipes.find(r => String(r.Recipe_ID) === String(recipeId));
-      if (!recipe) return;
-
-      const modal = document.getElementById('recipe-modal');
-      const card = document.getElementById('recipe-modal-card');
-      const checkedMap = state.checkedIngredients[recipeId] || {};
-      const ingredients = Array.isArray(recipe.Ingredients_JSON) ? recipe.Ingredients_JSON : [];
-      const instructions = Array.isArray(recipe.Instructions_JSON) ? recipe.Instructions_JSON : [];
-      const isPlanned = recipe.Status === 'Planned';
-      const isQueued = recipe.Status === 'Queued';
-
-      const heroImage = recipe.Image_URL
-        ? `<img src="${escapeHtml(recipe.Image_URL)}" alt="${escapeHtml(recipe.Title)}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" class="w-full h-48 object-cover" />
-           <div style="display:none" class="w-full h-40 bg-gradient-to-br from-amber-500/20 via-orange-600/10 to-kitchen-elevated items-center justify-center text-4xl">🍽️</div>`
-        : `<div class="w-full h-36 bg-gradient-to-br from-amber-500/20 via-orange-600/10 to-kitchen-elevated flex items-center justify-center text-4xl">🍽️</div>`;
-
-      const ingredientsHtml = ingredients.length
-        ? ingredients.map((ing, idx) => {
-            const isChecked = Boolean(checkedMap[idx]);
-            return `
-              <button onclick="toggleIngredientCheck('${escapeHtml(recipeId)}', ${idx})" class="w-full text-left flex items-start gap-3 p-2.5 rounded-xl bg-kitchen-bg/70 hover:bg-kitchen-elevated/80 border border-kitchen-border/70 transition">
-                <span class="mt-0.5 w-5 h-5 rounded-md flex items-center justify-center shrink-0 border ${isChecked ? 'bg-amber-500 border-amber-500 text-zinc-950' : 'border-zinc-600 bg-kitchen-surface'}">
-                  ${isChecked ? '<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>' : ''}
-                </span>
-                <span class="text-sm leading-snug ${isChecked ? 'line-through text-zinc-500' : 'text-zinc-200'}">${escapeHtml(ing)}</span>
-              </button>
-            `;
-          }).join('')
-        : `<p class="text-xs text-zinc-400 italic">Ingredients will populate automatically after Keep sync.</p>`;
-
-      const instructionsHtml = instructions.length
-        ? instructions.map((step, idx) => `
-            <div class="flex items-start gap-3 p-3 rounded-2xl bg-kitchen-bg/60 border border-kitchen-border/60">
-              <span class="w-6 h-6 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-400 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">${idx + 1}</span>
-              <p class="text-sm text-zinc-200 leading-relaxed">${escapeHtml(step)}</p>
-            </div>
-          `).join('')
-        : `<p class="text-xs text-zinc-400 italic">No step-by-step instructions saved yet.</p>`;
-
-      card.innerHTML = `
-        <div class="relative shrink-0">
-          ${heroImage}
-          <div class="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
-            <button onclick="triggerCoverPhotoUpload('${escapeHtml(recipeId)}')" class="px-3 py-1.5 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-xs font-semibold text-zinc-100 hover:bg-black/80 flex items-center gap-1.5 active:scale-95 transition">
-              <svg class="w-3.5 h-3.5 text-amber-400" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
-                <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
-              </svg>
-              <span>Photo</span>
-            </button>
-            <button onclick="closeRecipeModal()" class="w-8 h-8 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-white flex items-center justify-center active:scale-95 transition">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-        </div>
-
-        <div class="p-4 border-b border-kitchen-border shrink-0">
-          <div class="flex items-start justify-between gap-3">
-            <div>
-              <h2 class="text-lg font-extrabold text-white leading-snug">${escapeHtml(recipe.Title)}</h2>
-              <div class="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-zinc-400">
-                ${recipe.Prep_Time ? `<span class="px-2 py-0.5 rounded-md bg-kitchen-elevated text-zinc-300 font-medium">⏱ ${escapeHtml(recipe.Prep_Time)}</span>` : ''}
-                <span class="px-2 py-0.5 rounded-md bg-kitchen-elevated text-zinc-300 font-medium">${ingredients.length} ingredients</span>
-                ${recipe.URL ? `<a href="${escapeHtml(recipe.URL)}" target="_blank" rel="noopener noreferrer" class="text-amber-400 hover:underline font-medium">Original Source ↗</a>` : ''}
-              </div>
-            </div>
-            <button onclick="toggleFavorite('${escapeHtml(recipeId)}'); openRecipeModal('${escapeHtml(recipeId)}');" class="w-9 h-9 rounded-xl bg-kitchen-elevated border border-kitchen-border flex items-center justify-center text-base shrink-0">
-              ${recipe.Is_Favorite ? '❤️' : '🤍'}
-            </button>
-          </div>
-        </div>
-
-        <div class="flex-1 overflow-y-auto p-4 space-y-5">
-          <div>
-            <div class="flex items-center justify-between mb-2">
-              <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400">Ingredients Checklist</h3>
-              <span class="text-[11px] text-zinc-500">Tap to check off while cooking</span>
-            </div>
-            <div class="space-y-1.5">${ingredientsHtml}</div>
-          </div>
-
-          <div>
-            <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400 mb-2">Cooking Steps</h3>
-            <div class="space-y-2">${instructionsHtml}</div>
-          </div>
-        </div>
-
-        <div class="p-4 border-t border-kitchen-border bg-kitchen-bg/80 shrink-0 flex items-center gap-2.5">
-          ${isPlanned
-            ? `<button onclick="markRecipeCooked('${escapeHtml(recipeId)}')" class="flex-1 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs tracking-wide transition">✓ Mark Cooked</button>`
-            : `<button onclick="toggleQueue('${escapeHtml(recipeId)}'); openRecipeModal('${escapeHtml(recipeId)}');" class="flex-1 py-3 rounded-xl ${isQueued ? 'bg-kitchen-elevated text-amber-400 border border-amber-500/40' : 'bg-gradient-to-r from-amber-500 to-orange-600 text-zinc-950'} font-bold text-xs tracking-wide transition">${isQueued ? '✓ Queued for Shopping List' : '+ Queue for Shopping List'}</button>`
-          }
-        </div>
-      `;
-
       modal.classList.remove('hidden');
     }
 
@@ -1389,7 +1268,9 @@
         if (appleIconLink) appleIconLink.href = renderAppIconDataUrl(512);
 
         if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost')) {
-          navigator.serviceWorker.register('./sw.js').catch(err => console.warn('SW registration failed:', err));
+          navigator.serviceWorker.register('./sw.js').then(reg => {
+            reg.update().catch(() => {});
+          }).catch(err => console.warn('SW registration failed:', err));
         }
       } catch (err) {
         console.warn('PWA setup skipped:', err);
