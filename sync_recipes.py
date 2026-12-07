@@ -15,9 +15,10 @@ from google.genai import types
 # ==============================================================================
 # Configuration & Constants
 # ==============================================================================
-KEEP_DEVICE_ID = "0123456789abcdef"  # Fixed 16-hex-char ID to protect master token
+KEEP_DEVICE_ID = "0123456789abcdef"
 MEAL_IDEAS_NOTE_TITLE = "Meal Ideas"
 SHOPPING_LIST_NOTE_TITLE = "Shopping List"
+PWA_URL = "https://josh-riddle.github.io/meal-planning/"
 
 URL_REGEX = re.compile(r"https?://[^\s<>\"'\)\]]+")
 
@@ -328,21 +329,16 @@ def scrape_recipe(url: str, gemini_client: genai.Client) -> Optional[ParsedRecip
 def merge_and_sort_grocery_list(
     gemini_client: genai.Client,
     new_ingredients: List[str],
-    existing_keep_items: List[Tuple[str, str]],  # [(item_id, item_text), ...]
+    existing_keep_items: List[Tuple[str, str]],
 ) -> Dict:
-    """
-    Merges quantities across new recipe ingredients AND existing unchecked Keep items,
-    then returns an aisle-ordered list matching Wooded Acres H-E-B in Waco, TX.
-    """
     if not new_ingredients and not existing_keep_items:
-        return {"merged_list": [], "updates": [], "new_items": []}
+        return {"updates": [], "new_items": [], "sorted_all_items": []}
 
     schema = types.Schema(
         type=types.Type.OBJECT,
         properties={
             "updates": types.Schema(
                 type=types.Type.ARRAY,
-                description="Existing Keep items whose text/quantity should be updated in-place.",
                 items=types.Schema(
                     type=types.Type.OBJECT,
                     properties={
@@ -354,12 +350,10 @@ def merge_and_sort_grocery_list(
             ),
             "new_items": types.Schema(
                 type=types.Type.ARRAY,
-                description="Brand-new grocery items not already covered by existing Keep items.",
                 items=types.Schema(type=types.Type.STRING),
             ),
             "sorted_all_items": types.Schema(
                 type=types.Type.ARRAY,
-                description="Complete list of ALL final grocery item strings (both updated existing items and new items) sorted in Wooded Acres H-E-B aisle walk order.",
                 items=types.Schema(type=types.Type.STRING),
             ),
         },
@@ -413,9 +407,9 @@ New Recipe Ingredients to Add:
 
 
 # ==============================================================================
-# 4. Apps Script / Google Sheets Database Bridge
+# 4. Apps Script / Google Sheets & Discord Helpers
 # ==============================================================================
-def fetch_queued_recipes_from_sheet(apps_script_url: str) -> List[dict]:
+def fetch_queued_and_settings(apps_script_url: str) -> Tuple[List[dict], dict]:
     resp = requests.get(
         apps_script_url,
         params={"action": "list", "status": "Queued"},
@@ -425,7 +419,7 @@ def fetch_queued_recipes_from_sheet(apps_script_url: str) -> List[dict]:
     data = resp.json()
     if not data.get("ok"):
         raise RuntimeError(f"Apps Script GET error: {data.get('error')}")
-    return data.get("recipes", [])
+    return data.get("recipes", []), data.get("settings", {})
 
 
 def upsert_recipes_to_sheet(apps_script_url: str, recipes_payload: List[dict]) -> None:
@@ -442,12 +436,60 @@ def upsert_recipes_to_sheet(apps_script_url: str, recipes_payload: List[dict]) -
         raise RuntimeError(f"Apps Script POST error: {data.get('error')}")
 
 
+def send_discord_sync_summary(
+    webhook_url: str,
+    synced_titles: List[str],
+    added_count: int,
+    updated_count: int,
+    is_scheduled: bool,
+) -> None:
+    if not webhook_url:
+        return
+
+    heading = (
+        "🛒 Weekly Sunday Grocery Sync Complete!"
+        if is_scheduled
+        else "🛒 MealSync Batch Added to Shopping List!"
+    )
+
+    meals_text = (
+        "\n".join(f"• **{t}**" for t in synced_titles)
+        if synced_titles
+        else "• No new meals queued (existing list sorted for Wooded Acres H-E-B)"
+    )
+
+    embed = {
+        "title": heading,
+        "url": PWA_URL,
+        "color": 16098851,  # Warm Amber (#F5A623)
+        "fields": [
+            {"name": "Meals Moved On Deck", "value": meals_text, "inline": False},
+            {
+                "name": "Wooded Acres H-E-B Shopping List",
+                "value": f"**{added_count}** new item(s) added • **{updated_count}** quantity total(s) updated",
+                "inline": False,
+            },
+        ],
+        "footer": {"text": "MealSync • Open app for Cooking Mode"},
+    }
+
+    try:
+        resp = requests.post(webhook_url, json={"embeds": [embed]}, timeout=15)
+        resp.raise_for_status()
+        print("Sent Discord sync summary.")
+    except Exception as exc:
+        print(f"[Discord] Failed to send summary: {exc}")
+
+
 # ==============================================================================
 # 5. Main Orchestration Pipeline
 # ==============================================================================
 def main():
     apps_script_url = os.environ["APPS_SCRIPT_URL"].strip()
     gemini_api_key = os.environ["GEMINI_API_KEY"].strip()
+    discord_webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+    is_scheduled = event_name == "schedule"
 
     gemini_client = genai.Client(api_key=gemini_api_key)
     keep = login_keep()
@@ -459,15 +501,14 @@ def main():
     keep_links = get_unchecked_meal_idea_links(meal_ideas_list)
     print(f"Found {len(keep_links)} unchecked link(s) in Keep '{MEAL_IDEAS_NOTE_TITLE}'.")
 
-    # B. Gather existing "Queued" recipes from Google Sheet
-    queued_sheet_rows = fetch_queued_recipes_from_sheet(apps_script_url)
+    # B. Gather existing "Queued" recipes + Notification Settings from Google Sheet
+    queued_sheet_rows, settings = fetch_queued_and_settings(apps_script_url)
     print(f"Found {len(queued_sheet_rows)} 'Queued' recipe(s) in Google Sheet.")
 
     all_new_ingredients: List[str] = []
     sheet_upserts: List[dict] = []
     processed_keep_items: List[gkeepapi.node.ListItem] = []
 
-    # Process Google Keep links
     for url, keep_item in keep_links:
         print(f"Scraping Keep recipe: {url}")
         parsed = scrape_recipe(url, gemini_client)
@@ -490,7 +531,6 @@ def main():
             sheet_upserts.append(asdict(fallback))
         processed_keep_items.append(keep_item)
 
-    # Process Queued recipes from PWA / Google Sheet
     for row in queued_sheet_rows:
         ingredients = row.get("Ingredients_JSON") or []
         url = (row.get("URL") or "").strip()
@@ -523,6 +563,9 @@ def main():
         if not item.checked and item.text.strip()
     ]
 
+    added_count = 0
+    updated_count = 0
+
     if all_new_ingredients:
         print("Merging quantities & sorting for Wooded Acres H-E-B via Gemini...")
         result = merge_and_sort_grocery_list(
@@ -531,7 +574,6 @@ def main():
             existing_unchecked_items,
         )
 
-        # Apply in-place quantity updates on existing Keep items
         updates_map = {
             u["item_id"]: u["updated_text"].strip()
             for u in result.get("updates", [])
@@ -541,15 +583,15 @@ def main():
             if not item.checked and item.id in updates_map:
                 print(f"  Updating Keep item: '{item.text}' -> '{updates_map[item.id]}'")
                 item.text = updates_map[item.id]
+                updated_count += 1
 
-        # Append brand-new grocery items
         for new_item_text in result.get("new_items", []):
             clean_text = new_item_text.strip()
             if clean_text:
                 print(f"  Adding Keep item: '{clean_text}'")
                 shopping_list.add(clean_text, False)
+                added_count += 1
 
-        # Reorder all unchecked items on Keep to match Wooded Acres H-E-B aisle walk order
         sorted_order = [s.strip().lower() for s in result.get("sorted_all_items", []) if s.strip()]
         if sorted_order:
             def aisle_rank(list_item: gkeepapi.node.ListItem) -> int:
@@ -563,7 +605,6 @@ def main():
 
             unchecked_now = [i for i in shopping_list.items if not i.checked]
             unchecked_now.sort(key=aisle_rank)
-            # Assign descending sort keys (Google Keep displays higher sort values at the top)
             base_sort = 9000000
             for idx, list_item in enumerate(unchecked_now):
                 list_item.sort = base_sort - (idx * 1000)
@@ -577,7 +618,22 @@ def main():
     upsert_recipes_to_sheet(apps_script_url, sheet_upserts)
     print(f"Sync complete! Upserted {len(sheet_upserts)} recipe(s) to Google Sheet.")
 
+    # F. Send Discord Notification if enabled in Settings
+    should_notify = (
+        settings.get("discord_sunday_summary", True)
+        if is_scheduled
+        else settings.get("discord_manual_sync", False)
+    )
+    if discord_webhook_url and should_notify:
+        synced_titles = [r.get("Title", "Untitled") for r in sheet_upserts]
+        send_discord_sync_summary(
+            discord_webhook_url,
+            synced_titles,
+            added_count,
+            updated_count,
+            is_scheduled,
+        )
+
 
 if __name__ == "__main__":
     main()
-
