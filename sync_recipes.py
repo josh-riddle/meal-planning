@@ -123,71 +123,82 @@ def extract_image_url(raw_image) -> str:
 
 
 def scrape_full_recipe(url: str, client: genai.Client) -> dict:
-    """Scrapes recipe metadata, ingredients, and instructions via JSON-LD with Gemini fallback."""
+    """Scrapes recipe metadata, ingredients, and instructions via JSON-LD with Jina/Gemini fallback."""
+    html_text = ""
+    fallback_markdown = ""
+
     try:
         resp = requests.get(url, headers=HEADERS, timeout=20)
         resp.raise_for_status()
+        html_text = resp.text
     except Exception as exc:
-        print(f"Warning: Failed to fetch {url}: {exc}")
-        return {
-            "Recipe_ID": make_recipe_id(url),
-            "Title": url,
-            "URL": url,
-            "Image_URL": "",
-            "Prep_Time": "",
-            "Ingredients_JSON": [],
-            "Instructions_JSON": [],
-            "Status": "Planned",
-            "Last_Planned_Date": date.today().isoformat(),
-        }
-
-    soup = BeautifulSoup(resp.text, "html.parser")
-    og_image = ""
-    og_tag = soup.find("meta", property="og:image")
-    if og_tag and og_tag.get("content"):
-        og_image = og_tag["content"].strip()
-
-    for script in soup.find_all("script", type="application/ld+json"):
-        if not script.string:
-            continue
+        print(f"Direct fetch blocked/failed for {url} ({exc}), trying Jina Reader fallback...")
         try:
-            data = json.loads(script.string.strip())
-        except json.JSONDecodeError:
-            continue
+            jina_resp = requests.get(f"https://r.jina.ai/{url}", headers=HEADERS, timeout=25)
+            jina_resp.raise_for_status()
+            fallback_markdown = jina_resp.text[:10000]
+        except Exception as jina_exc:
+            print(f"Warning: Jina fallback also failed for {url}: {jina_exc}")
+            return {
+                "Recipe_ID": make_recipe_id(url),
+                "Title": url,
+                "URL": url,
+                "Image_URL": "",
+                "Prep_Time": "",
+                "Ingredients_JSON": [],
+                "Instructions_JSON": [],
+                "Status": "Planned",
+                "Last_Planned_Date": date.today().isoformat(),
+            }
 
-        candidates = data if isinstance(data, list) else data.get("@graph", [data])
-        for entry in candidates:
-            if not isinstance(entry, dict):
+    og_image = ""
+    if html_text:
+        soup = BeautifulSoup(html_text, "html.parser")
+        og_tag = soup.find("meta", property="og:image")
+        if og_tag and og_tag.get("content"):
+            og_image = og_tag["content"].strip()
+
+        for script in soup.find_all("script", type="application/ld+json"):
+            if not script.string:
                 continue
-            raw_type = entry.get("@type", [])
-            types_list = raw_type if isinstance(raw_type, list) else [raw_type]
-            if "Recipe" in types_list and isinstance(entry.get("recipeIngredient"), list):
-                ingredients = [str(i).strip() for i in entry["recipeIngredient"] if i]
-                instructions = flatten_instructions(entry.get("recipeInstructions", []))
-                prep_time = parse_iso_duration(entry.get("totalTime") or entry.get("prepTime") or "")
-                image_url = extract_image_url(entry.get("image")) or og_image
-                title = str(entry.get("name") or (soup.title.string if soup.title else url)).strip()
+            try:
+                data = json.loads(script.string.strip())
+            except json.JSONDecodeError:
+                continue
 
-                return {
-                    "Recipe_ID": make_recipe_id(url),
-                    "Title": title,
-                    "URL": url,
-                    "Image_URL": image_url,
-                    "Prep_Time": prep_time,
-                    "Ingredients_JSON": ingredients,
-                    "Instructions_JSON": instructions,
-                    "Status": "Planned",
-                    "Last_Planned_Date": date.today().isoformat(),
-                }
+            candidates = data if isinstance(data, list) else data.get("@graph", [data])
+            for entry in candidates:
+                if not isinstance(entry, dict):
+                    continue
+                raw_type = entry.get("@type", [])
+                types_list = raw_type if isinstance(raw_type, list) else [raw_type]
+                if "Recipe" in types_list and isinstance(entry.get("recipeIngredient"), list):
+                    ingredients = [str(i).strip() for i in entry["recipeIngredient"] if i]
+                    instructions = flatten_instructions(entry.get("recipeInstructions", []))
+                    prep_time = parse_iso_duration(entry.get("totalTime") or entry.get("prepTime") or "")
+                    image_url = extract_image_url(entry.get("image")) or og_image
+                    title = str(entry.get("name") or (soup.title.string if soup.title else url)).strip()
 
-    # Fallback: use Gemini to extract recipe structure from cleaned webpage text
-    for tag in soup(["script", "style", "nav", "footer", "header"]):
-        tag.decompose()
-    clean_text = " ".join(soup.get_text(separator=" ").split())[:8000]
+                    return {
+                        "Recipe_ID": make_recipe_id(url),
+                        "Title": title,
+                        "URL": url,
+                        "Image_URL": image_url,
+                        "Prep_Time": prep_time,
+                        "Ingredients_JSON": ingredients,
+                        "Instructions_JSON": instructions,
+                        "Status": "Planned",
+                        "Last_Planned_Date": date.today().isoformat(),
+                    }
 
+        for tag in soup(["script", "style", "nav", "footer", "header"]):
+            tag.decompose()
+        fallback_markdown = " ".join(soup.get_text(separator=" ").split())[:8000]
+
+    # Fallback: use Gemini to extract recipe structure from cleaned text or Jina Markdown
     fallback_resp = client.models.generate_content(
         model="gemini-2.5-flash",
-        contents=f"Extract the recipe title, prep/total time, ingredients list, and step-by-step instructions from this webpage text:\n\n{clean_text}",
+        contents=f"Extract the recipe title, prep/total time, ingredients list, and step-by-step instructions from this recipe page:\n\n{fallback_markdown}",
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=ParsedRecipe,
