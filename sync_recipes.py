@@ -282,7 +282,7 @@ def main():
     gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 
     keep = gkeepapi.Keep()
-    keep.authenticate(GOOGLE_EMAIL, GKEEP_MASTER_TOKEN)
+    keep.authenticate(GOOGLE_EMAIL, GKEEP_MASTER_TOKEN, device_id="0123456789abcdef")
     keep.sync()
 
     meal_ideas_note = find_note_by_title(keep, MEAL_IDEAS_TITLE)
