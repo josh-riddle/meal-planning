@@ -187,14 +187,21 @@
       </div>
 
       <div class="p-4 space-y-4">
-        <div class="relative rounded-2xl overflow-hidden bg-kitchen-bg border border-kitchen-border aspect-[4/3] flex items-center justify-center">
-          <img id="scan-preview-img" src="" alt="Recipe scan preview" class="w-full h-full object-contain" />
+        <div id="scan-pages-grid" class="grid grid-cols-2 gap-2.5">
+          <!-- Populated dynamically with 1 or more scanned pages -->
         </div>
+
+        <button type="button" onclick="openAddAnotherPagePicker()" class="w-full py-2.5 px-3 rounded-xl bg-kitchen-elevated hover:bg-zinc-700 border border-dashed border-amber-500/45 text-amber-400 text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+          </svg>
+          <span>Add Another Page (Front / Back)</span>
+        </button>
 
         <div class="space-y-2.5 bg-kitchen-bg/70 border border-kitchen-border rounded-2xl p-3">
           <label class="flex items-center justify-between gap-3 cursor-pointer">
             <div>
-              <p class="text-xs font-semibold text-zinc-100">Use this photo as recipe cover</p>
+              <p class="text-xs font-semibold text-zinc-100">Use first photo as recipe cover</p>
               <p class="text-[11px] text-zinc-400">Turn off if scanning text &amp; adding dish photo later</p>
             </div>
             <input id="scan-save-cover" type="checkbox" checked class="w-4 h-4 rounded accent-amber-500" />
@@ -225,32 +232,29 @@
 
   <!-- Hidden File Inputs for Recipe Scan & Custom Cover Photo Upload -->
   <input id="recipe-scan-camera-input" type="file" accept="image/*" capture="environment" class="hidden" onchange="handleScanFileSelected(event)" />
-  <input id="recipe-scan-gallery-input" type="file" accept="image/*" class="hidden" onchange="handleScanFileSelected(event)" />
+  <input id="recipe-scan-gallery-input" type="file" accept="image/*" multiple class="hidden" onchange="handleScanFileSelected(event)" />
   <input id="cover-photo-camera-input" type="file" accept="image/*" capture="environment" class="hidden" onchange="handleCoverPhotoSelected(event)" />
   <input id="cover-photo-gallery-input" type="file" accept="image/*" class="hidden" onchange="handleCoverPhotoSelected(event)" />
 
-  <!-- Camera vs. Gallery Picker Action Sheet -->
-  <div id="source-picker-modal" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if (event.target.id === 'source-picker-modal') closeSourcePicker()">
-    <div class="bg-kitchen-surface border-t sm:border border-kitchen-border w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-4 space-y-2.5 shadow-2xl animate-slide-up">
-      <div class="text-center pb-1">
-        <p id="source-picker-title" class="text-sm font-bold text-white">Add Recipe Photo</p>
-        <p class="text-[11px] text-zinc-400">Snap a live picture or pick from your photos</p>
+  <!-- Live In-App Camera Viewfinder Modal (Bypasses Android PWA Gallery-Only Intent) -->
+  <div id="live-camera-modal" class="fixed inset-0 z-[60] hidden bg-black flex flex-col">
+    <div class="p-4 flex items-center justify-between bg-black/70 backdrop-blur-md z-10">
+      <div>
+        <p id="live-camera-title" class="text-sm font-bold text-white">Capture Recipe Page</p>
+        <p class="text-[11px] text-zinc-400">Align recipe clearly inside frame</p>
       </div>
-      <button onclick="selectImageSource('camera')" class="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 text-zinc-950 font-bold text-xs flex items-center justify-center gap-2 active:scale-95 transition">
-        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
-          <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+      <button type="button" onclick="closeLiveCamera()" class="w-9 h-9 rounded-full bg-zinc-800 text-white flex items-center justify-center">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
         </svg>
-        <span>Take Photo (Camera)</span>
       </button>
-      <button onclick="selectImageSource('gallery')" class="w-full py-3 px-4 rounded-2xl bg-kitchen-elevated hover:bg-zinc-700 border border-kitchen-border text-zinc-100 font-bold text-xs flex items-center justify-center gap-2 active:scale-95 transition">
-        <svg class="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-        </svg>
-        <span>Choose from Gallery</span>
-      </button>
-      <button onclick="closeSourcePicker()" class="w-full py-2.5 rounded-2xl text-zinc-400 hover:text-white text-xs font-semibold">
-        Cancel
+    </div>
+    <div class="flex-1 relative bg-black flex items-center justify-center overflow-hidden">
+      <video id="live-camera-video" autoplay playsinline muted class="w-full h-full object-cover"></video>
+    </div>
+    <div class="p-6 bg-black/85 backdrop-blur-md flex items-center justify-center gap-6">
+      <button type="button" onclick="captureLiveCameraFrame()" aria-label="Take Photo" class="w-16 h-16 rounded-full border-4 border-white p-1 flex items-center justify-center active:scale-90 transition">
+        <span class="w-full h-full rounded-full bg-amber-500 block"></span>
       </button>
     </div>
   </div>
@@ -275,9 +279,11 @@
       isLoading: true,
       isSyncing: false,
       authWarning: false,
-      pendingScan: null, // { base64, mimeType }
+      pendingScanPages: [], // Array of { dataUrl, base64, mimeType }
+      appendScanMode: false,
       pendingCoverRecipeId: null,
-      pickerMode: 'scan' // 'scan' | 'cover'
+      pickerMode: 'scan', // 'scan' | 'cover'
+      cameraStream: null
     };
 
     function escapeHtml(str) {
@@ -591,7 +597,15 @@
     // Trigger camera/gallery chooser for scanning a new recipe
     function triggerRecipeScan() {
       state.pickerMode = 'scan';
+      state.appendScanMode = false;
       document.getElementById('source-picker-title').textContent = 'Scan Recipe';
+      document.getElementById('source-picker-modal').classList.remove('hidden');
+    }
+
+    function openAddAnotherPagePicker() {
+      state.pickerMode = 'scan';
+      state.appendScanMode = true;
+      document.getElementById('source-picker-title').textContent = 'Add Next Page';
       document.getElementById('source-picker-modal').classList.remove('hidden');
     }
 
@@ -599,15 +613,236 @@
       document.getElementById('source-picker-modal').classList.add('hidden');
     }
 
-    function selectImageSource(source) {
+    async function selectImageSource(source) {
       closeSourcePicker();
-      const inputId = state.pickerMode === 'scan'
-        ? (source === 'camera' ? 'recipe-scan-camera-input' : 'recipe-scan-gallery-input')
-        : (source === 'camera' ? 'cover-photo-camera-input' : 'cover-photo-gallery-input');
+      if (source === 'camera') {
+        await openLiveCamera();
+        return;
+      }
+      const inputId = state.pickerMode === 'scan' ? 'recipe-scan-gallery-input' : 'cover-photo-gallery-input';
       const input = document.getElementById(inputId);
       if (input) {
         input.value = '';
         input.click();
+      }
+    }
+
+    // Live WebRTC Camera (opens real rear camera inside Android/iOS PWAs)
+    async function openLiveCamera() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        const fallbackId = state.pickerMode === 'scan' ? 'recipe-scan-camera-input' : 'cover-photo-camera-input';
+        document.getElementById(fallbackId)?.click();
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } },
+          audio: false
+        });
+        state.cameraStream = stream;
+        const video = document.getElementById('live-camera-video');
+        video.srcObject = stream;
+        document.getElementById('live-camera-title').textContent =
+          state.pickerMode === 'scan' ? 'Capture Recipe Page' : 'Capture Dish Photo';
+        document.getElementById('live-camera-modal').classList.remove('hidden');
+      } catch (err) {
+        console.warn('getUserMedia fallback:', err);
+        const fallbackId = state.pickerMode === 'scan' ? 'recipe-scan-camera-input' : 'cover-photo-camera-input';
+        document.getElementById(fallbackId)?.click();
+      }
+    }
+
+    function closeLiveCamera() {
+      if (state.cameraStream) {
+        state.cameraStream.getTracks().forEach(t => t.stop());
+        state.cameraStream = null;
+      }
+      const video = document.getElementById('live-camera-video');
+      if (video) video.srcObject = null;
+      document.getElementById('live-camera-modal').classList.add('hidden');
+    }
+
+    async function captureLiveCameraFrame() {
+      const video = document.getElementById('live-camera-video');
+      if (!video || !video.videoWidth) return;
+
+      const maxDim = state.pickerMode === 'scan' ? 1150 : 1000;
+      let width = video.videoWidth;
+      let height = video.videoHeight;
+      if (width > maxDim || height > maxDim) {
+        if (width > height) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      canvas.getContext('2d').drawImage(video, 0, 0, width, height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+      const compressed = { dataUrl, base64: dataUrl.split(',')[1], mimeType: 'image/jpeg' };
+
+      closeLiveCamera();
+
+      if (state.pickerMode === 'scan') {
+        if (state.appendScanMode) {
+          state.pendingScanPages.push(compressed);
+        } else {
+          state.pendingScanPages = [compressed];
+        }
+        renderScanPagesGrid();
+        document.getElementById('scan-save-cover').checked = true;
+        document.getElementById('scan-queue-now').checked = false;
+        document.getElementById('scan-modal').classList.remove('hidden');
+      } else {
+        await uploadCompressedCoverPhoto(compressed);
+      }
+    }
+
+    function renderScanPagesGrid() {
+      const grid = document.getElementById('scan-pages-grid');
+      if (!grid) return;
+      grid.innerHTML = state.pendingScanPages.map((page, idx) => `
+        <div class="relative rounded-2xl overflow-hidden bg-kitchen-bg border border-kitchen-border aspect-[4/3]">
+          <img src="${page.dataUrl}" alt="Page ${idx + 1}" class="w-full h-full object-cover" />
+          <span class="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-black/75 text-[10px] font-bold text-amber-400">Page ${idx + 1}</span>
+          ${state.pendingScanPages.length > 1
+            ? `<button type="button" onclick="removeScanPage(${idx})" class="absolute top-2 right-2 w-6 h-6 rounded-full bg-black/75 text-white text-xs flex items-center justify-center">✕</button>`
+            : ''}
+        </div>
+      `).join('');
+    }
+
+    function removeScanPage(idx) {
+      state.pendingScanPages.splice(idx, 1);
+      renderScanPagesGrid();
+    }
+
+    async function handleScanFileSelected(event) {
+      const files = Array.from(event.target.files || []);
+      if (!files.length) return;
+
+      try {
+        showToast('Preparing photo...', 'info');
+        const compressedList = [];
+        for (const f of files) {
+          compressedList.push(await compressImageFile(f, 1150, 0.84));
+        }
+        if (state.appendScanMode) {
+          state.pendingScanPages.push(...compressedList);
+        } else {
+          state.pendingScanPages = compressedList;
+        }
+        renderScanPagesGrid();
+        document.getElementById('scan-save-cover').checked = true;
+        document.getElementById('scan-queue-now').checked = false;
+        document.getElementById('scan-modal').classList.remove('hidden');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    function closeScanModal() {
+      document.getElementById('scan-modal').classList.add('hidden');
+      state.pendingScanPages = [];
+      state.appendScanMode = false;
+    }
+
+    async function submitRecipeScan() {
+      if (!state.pendingScanPages.length) return;
+      const btn = document.getElementById('scan-submit-btn');
+      const saveCover = document.getElementById('scan-save-cover').checked;
+      const queueNow = document.getElementById('scan-queue-now').checked;
+      const imagesPayload = state.pendingScanPages.map(p => ({
+        base64: p.base64,
+        mime_type: p.mimeType
+      }));
+
+      btn.disabled = true;
+      btn.textContent = `Scanning ${imagesPayload.length} page${imagesPayload.length > 1 ? 's' : ''}...`;
+
+      try {
+        const data = await postToAppsScript({
+          action: 'parse_recipe_image',
+          images: imagesPayload,
+          image_base64: imagesPayload[0].base64,
+          mime_type: imagesPayload[0].mime_type,
+          save_cover_photo: saveCover,
+          queue_immediately: queueNow
+        });
+
+        if (!data.ok || !data.recipe) {
+          throw new Error(data.error || 'Could not extract recipe from photo');
+        }
+
+        state.recipes.unshift(data.recipe);
+        saveLocalCache();
+        closeScanModal();
+        render();
+        showToast(`Saved "${data.recipe.Title}"!`, 'success');
+      } catch (err) {
+        showToast(`Scan failed: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Extract & Save Recipe';
+      }
+    }
+
+    // Trigger custom cover photo upload for an existing recipe
+    function triggerCoverPhotoUpload(recipeId) {
+      state.pendingCoverRecipeId = recipeId;
+      state.pickerMode = 'cover';
+      document.getElementById('source-picker-title').textContent = 'Update Dish Photo';
+      document.getElementById('source-picker-modal').classList.remove('hidden');
+    }
+
+    async function uploadCompressedCoverPhoto(compressed) {
+      const recipeId = state.pendingCoverRecipeId;
+      if (!recipeId) return;
+
+      try {
+        showToast('Uploading dish photo...', 'info');
+        const data = await postToAppsScript({
+          action: 'upload_recipe_photo',
+          recipe_id: recipeId,
+          image_base64: compressed.base64,
+          mime_type: compressed.mimeType
+        });
+
+        if (!data.ok || !data.image_url) {
+          throw new Error(data.error || 'Failed to upload dish photo');
+        }
+
+        const idx = state.recipes.findIndex(r => String(r.Recipe_ID) === String(recipeId));
+        if (idx !== -1) {
+          state.recipes[idx].Image_URL = data.image_url;
+          saveLocalCache();
+          render();
+          if (!document.getElementById('recipe-modal').classList.contains('hidden')) {
+            openRecipeModal(recipeId);
+          }
+        }
+        showToast('Cover photo updated!', 'success');
+      } catch (err) {
+        showToast(`Photo upload failed: ${err.message}`, 'error');
+      } finally {
+        state.pendingCoverRecipeId = null;
+      }
+    }
+
+    async function handleCoverPhotoSelected(event) {
+      const file = event.target.files?.[0];
+      if (!file || !state.pendingCoverRecipeId) return;
+
+      try {
+        const compressed = await compressImageFile(file, 1000, 0.84);
+        await uploadCompressedCoverPhoto(compressed);
+      } catch (err) {
+        showToast(`Photo upload failed: ${err.message}`, 'error');
       }
     }
 
@@ -1181,7 +1416,5 @@
       fetchRecipes(false);
     });
   </script>
-</body>
-</html>
 </body>
 </html>
