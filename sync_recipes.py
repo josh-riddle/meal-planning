@@ -16,11 +16,12 @@ GOOGLE_EMAIL = os.environ["GOOGLE_EMAIL"]
 GKEEP_MASTER_TOKEN = os.environ["GKEEP_MASTER_TOKEN"]
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 APPS_SCRIPT_URL = os.environ["APPS_SCRIPT_URL"]
-APPS_SCRIPT_SECRET = os.environ["APPS_SCRIPT_SECRET"]
+APPS_SCRIPT_SECRET = os.environ.get("APPS_SCRIPT_SECRET", "")
 
 MEAL_IDEAS_TITLE = os.environ.get("MEAL_IDEAS_TITLE", "Meal Ideas")
 SHOPPING_LIST_TITLE = os.environ.get("SHOPPING_LIST_TITLE", "Shopping List")
 CHECK_PROCESSED_RECIPES = os.environ.get("CHECK_PROCESSED_RECIPES", "true").lower() == "true"
+KEEP_DEVICE_ID = os.environ.get("KEEP_DEVICE_ID", "0123456789abcdef")
 
 HEADERS = {
     "User-Agent": (
@@ -33,6 +34,9 @@ HEADERS = {
 class ParsedRecipe(BaseModel):
     title: str = Field(description="Clean recipe title")
     prep_time: str = Field(description="Total or prep time, e.g. '35 mins', or empty string if unknown")
+    image_url: str = Field(
+        description="Direct URL (https://...) of the main finished dish photo from the page links, or empty string if none found"
+    )
     ingredients: List[str] = Field(description="List of ingredients with quantities")
     instructions: List[str] = Field(description="Ordered list of cooking steps")
 
@@ -123,7 +127,7 @@ def extract_image_url(raw_image) -> str:
 
 
 def scrape_full_recipe(url: str, client: genai.Client) -> dict:
-    """Scrapes recipe metadata, ingredients, and instructions via JSON-LD with Jina/Gemini fallback."""
+    """Scrapes recipe metadata, image, ingredients, and instructions via JSON-LD with Jina/Gemini fallback."""
     html_text = ""
     fallback_markdown = ""
 
@@ -136,7 +140,7 @@ def scrape_full_recipe(url: str, client: genai.Client) -> dict:
         try:
             jina_resp = requests.get(f"https://r.jina.ai/{url}", headers=HEADERS, timeout=25)
             jina_resp.raise_for_status()
-            fallback_markdown = jina_resp.text[:10000]
+            fallback_markdown = jina_resp.text[:12000]
         except Exception as jina_exc:
             print(f"Warning: Jina fallback also failed for {url}: {jina_exc}")
             return {
@@ -195,10 +199,14 @@ def scrape_full_recipe(url: str, client: genai.Client) -> dict:
             tag.decompose()
         fallback_markdown = " ".join(soup.get_text(separator=" ").split())[:8000]
 
-    # Fallback: use Gemini to extract recipe structure from cleaned text or Jina Markdown
+    # Fallback: use Gemini to extract recipe structure + image URL from cleaned text or Jina Markdown
     fallback_resp = client.models.generate_content(
         model="gemini-2.5-flash",
-        contents=f"Extract the recipe title, prep/total time, ingredients list, and step-by-step instructions from this recipe page:\n\n{fallback_markdown}",
+        contents=(
+            "Extract the recipe title, prep/total time, main finished-dish image URL (from markdown image links "
+            "or image URLs, ignoring icons/logos/avatars), ingredients list, and step-by-step instructions from "
+            f"this recipe page:\n\n{fallback_markdown}"
+        ),
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=ParsedRecipe,
@@ -210,7 +218,7 @@ def scrape_full_recipe(url: str, client: genai.Client) -> dict:
         "Recipe_ID": make_recipe_id(url),
         "Title": parsed.title or url,
         "URL": url,
-        "Image_URL": og_image,
+        "Image_URL": og_image or parsed.image_url,
         "Prep_Time": parsed.prep_time,
         "Ingredients_JSON": parsed.ingredients,
         "Instructions_JSON": parsed.instructions,
@@ -220,11 +228,11 @@ def scrape_full_recipe(url: str, client: genai.Client) -> dict:
 
 
 def fetch_queued_recipes_from_sheet() -> list[dict]:
-    resp = requests.get(
-        APPS_SCRIPT_URL,
-        params={"action": "list", "status": "Queued", "secret": APPS_SCRIPT_SECRET},
-        timeout=25,
-    )
+    params = {"action": "list", "status": "Queued"}
+    if APPS_SCRIPT_SECRET:
+        params["secret"] = APPS_SCRIPT_SECRET
+
+    resp = requests.get(APPS_SCRIPT_URL, params=params, timeout=25)
     resp.raise_for_status()
     data = resp.json()
     if not data.get("ok"):
@@ -235,11 +243,11 @@ def fetch_queued_recipes_from_sheet() -> list[dict]:
 def upsert_recipes_to_sheet(recipes: list[dict]):
     if not recipes:
         return
-    resp = requests.post(
-        APPS_SCRIPT_URL,
-        json={"action": "upsert_recipes", "secret": APPS_SCRIPT_SECRET, "recipes": recipes},
-        timeout=25,
-    )
+    payload = {"action": "upsert_recipes", "recipes": recipes}
+    if APPS_SCRIPT_SECRET:
+        payload["secret"] = APPS_SCRIPT_SECRET
+
+    resp = requests.post(APPS_SCRIPT_URL, json=payload, timeout=25)
     resp.raise_for_status()
     data = resp.json()
     if not data.get("ok"):
@@ -293,7 +301,7 @@ def main():
     gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 
     keep = gkeepapi.Keep()
-    keep.authenticate(GOOGLE_EMAIL, GKEEP_MASTER_TOKEN, device_id="0123456789abcdef")
+    keep.authenticate(GOOGLE_EMAIL, GKEEP_MASTER_TOKEN, device_id=KEEP_DEVICE_ID)
     keep.sync()
 
     meal_ideas_note = find_note_by_title(keep, MEAL_IDEAS_TITLE)
