@@ -1,0 +1,19 @@
+{
+  "name": "MealSync",
+  "short_name": "MealSync",
+  "description": "Shared meal planner, recipe scanner, and Keep grocery batcher.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#111317",
+  "theme_color": "#111317",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
