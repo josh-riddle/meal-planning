@@ -381,7 +381,7 @@
     let state = {
       activeTab: initialTab, // 'deck' | 'vault'
       vaultFilter: 'all', // 'all' | 'favorites' | 'queued' | 'archived'
-      vaultCategory: 'all', // 'all' | one of PRESET_CATEGORIES
+      vaultCategory: 'all', // 'all' | any preset or custom category tag
       vaultSort: 'favorites', // 'favorites' | 'az' | 'recent'
       searchQuery: '',
       recipes: [],
@@ -428,6 +428,25 @@
       if (/\b(cookie|brownie|cake|pie|cobbler|dessert)\b/.test(haystack)) inferred.push('Dessert');
       if (!inferred.length && haystack.trim()) inferred.push('Vegetarian');
       return inferred.slice(0, 3);
+    }
+
+    // Merge preset categories with any custom tags found across recipes in the Sheet
+    function getAllAvailableCategories() {
+      const seen = new Set(PRESET_CATEGORIES.map(c => c.toLowerCase()));
+      const combined = [...PRESET_CATEGORIES];
+
+      state.recipes.forEach(r => {
+        const raw = String(r.Categories || r.Category || '').trim();
+        if (!raw) return;
+        raw.split(',').map(s => s.trim()).filter(Boolean).forEach(tag => {
+          if (!seen.has(tag.toLowerCase())) {
+            seen.add(tag.toLowerCase());
+            combined.push(tag);
+          }
+        });
+      });
+
+      return combined;
     }
 
     // Native Back-Swipe Modal Stack Management
@@ -600,6 +619,29 @@
         : [...current, cat];
       const joined = next.join(', ');
       updateRecipe(recipeId, { categories: joined }, `Updated tags: ${joined || 'None'}`);
+      renderRecipeModalContent(recipeId);
+    }
+
+    function handleAddCustomCategory(event, recipeId) {
+      event.preventDefault();
+      const input = document.getElementById('custom-tag-input');
+      if (!input) return;
+      const cleanTag = input.value.replace(/,/g, '').trim();
+      if (!cleanTag) return;
+      input.value = '';
+
+      const recipe = state.recipes.find(r => String(r.Recipe_ID) === String(recipeId));
+      if (!recipe) return;
+      const current = getRecipeCategories(recipe);
+      const alreadyExists = current.some(c => c.toLowerCase() === cleanTag.toLowerCase());
+      if (alreadyExists) {
+        showToast(`"${cleanTag}" is already tagged`, 'info');
+        return;
+      }
+
+      const next = [...current, cleanTag];
+      const joined = next.join(', ');
+      updateRecipe(recipeId, { categories: joined }, `Added "${cleanTag}" tag`);
       renderRecipeModalContent(recipeId);
     }
 
@@ -1086,6 +1128,7 @@
       const ingredients = Array.isArray(recipe.Ingredients_JSON) ? recipe.Ingredients_JSON : [];
       const instructions = Array.isArray(recipe.Instructions_JSON) ? recipe.Instructions_JSON : [];
       const activeCats = getRecipeCategories(recipe);
+      const allAvailableCats = getAllAvailableCategories();
       const isPlanned = recipe.Status === 'Planned';
       const isQueued = recipe.Status === 'Queued';
 
@@ -1094,7 +1137,7 @@
            <div style="display:none" class="w-full h-40 bg-gradient-to-br from-amber-500/20 via-orange-600/10 to-kitchen-elevated items-center justify-center text-4xl">🍽️</div>`
         : `<div class="w-full h-36 bg-gradient-to-br from-amber-500/20 via-orange-600/10 to-kitchen-elevated flex items-center justify-center text-4xl">🍽️</div>`;
 
-      const categoryChipsHtml = PRESET_CATEGORIES.map(cat => {
+      const categoryChipsHtml = allAvailableCats.map(cat => {
         const isSelected = activeCats.some(c => c.toLowerCase() === cat.toLowerCase());
         return `<button type="button" onclick="toggleRecipeCategory('${escapeHtml(recipeId)}', '${escapeHtml(cat)}')" class="px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${isSelected ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50' : 'bg-kitchen-bg text-zinc-400 border border-kitchen-border hover:text-zinc-200'}">${isSelected ? '✓ ' : '+ '}${escapeHtml(cat)}</button>`;
       }).join('');
@@ -1175,9 +1218,15 @@
           <div>
             <div class="flex items-center justify-between mb-2">
               <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400">Categories</h3>
-              <span class="text-[11px] text-zinc-500">Tap to toggle multiple tags</span>
+              <span class="text-[11px] text-zinc-500">Tap to toggle or create custom tags</span>
             </div>
-            <div class="flex flex-wrap gap-1.5">${categoryChipsHtml}</div>
+            <div class="flex flex-wrap gap-1.5 mb-2.5">${categoryChipsHtml}</div>
+            <form onsubmit="handleAddCustomCategory(event, '${escapeHtml(recipeId)}')" class="flex items-center gap-2">
+              <input id="custom-tag-input" type="text" placeholder="Add custom tag (e.g. Grill, Crockpot)..." class="flex-1 min-w-0 bg-kitchen-bg border border-kitchen-border focus:border-amber-500/60 rounded-xl px-3 py-2 text-xs text-white placeholder-zinc-500 outline-none" />
+              <button type="submit" class="px-3 py-2 rounded-xl bg-kitchen-elevated hover:bg-zinc-700 border border-kitchen-border text-amber-400 text-xs font-bold shrink-0">
+                + Add Tag
+              </button>
+            </form>
           </div>
         </div>
 
@@ -1298,9 +1347,10 @@
         return `<button onclick="setVaultFilter('${f.id}')" class="px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${active ? 'bg-amber-500 text-zinc-950 font-bold' : 'bg-kitchen-surface text-zinc-400 border border-kitchen-border hover:text-zinc-200'}">${f.label}</button>`;
       }).join('');
 
+      const allAvailableCats = getAllAvailableCategories();
       const categoryPillsHtml = [
         `<button onclick="setVaultCategory('all')" class="px-3 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap transition ${state.vaultCategory === 'all' ? 'bg-zinc-200 text-zinc-950 font-bold' : 'bg-kitchen-bg text-zinc-400 border border-kitchen-border hover:text-zinc-200'}">All Types</button>`,
-        ...PRESET_CATEGORIES.map(cat => {
+        ...allAvailableCats.map(cat => {
           const active = state.vaultCategory.toLowerCase() === cat.toLowerCase();
           return `<button onclick="setVaultCategory('${escapeHtml(cat)}')" class="px-3 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap transition ${active ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50 font-bold' : 'bg-kitchen-bg text-zinc-400 border border-kitchen-border hover:text-zinc-200'}">${escapeHtml(cat)}</button>`;
         })
@@ -1394,6 +1444,7 @@
           if (dateCmp !== 0) return dateCmp;
           return String(a.Title || '').localeCompare(String(b.Title || ''), undefined, { sensitivity: 'base' });
         }
+        // Default: 'favorites' -> Favorites first, then A-Z
         if (Boolean(a.Is_Favorite) !== Boolean(b.Is_Favorite)) {
           return a.Is_Favorite ? -1 : 1;
         }
