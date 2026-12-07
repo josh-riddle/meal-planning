@@ -84,16 +84,18 @@
       </div>
 
       <div class="flex items-center gap-2 shrink-0">
-        <!-- Connection Status Pill -->
-        <div id="sync-status-pill" class="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-          <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-          <span id="sync-status-text">Live</span>
-        </div>
+        <!-- Compact Interactive Status / Refresh Pill -->
+        <button id="sync-status-pill" onclick="fetchRecipes(true)" aria-label="Sync status and refresh" title="Tap to refresh" class="w-9 h-9 rounded-full flex items-center justify-center bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 active:scale-90 transition">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.6" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+          </svg>
+        </button>
 
-        <!-- Manual Refresh Button -->
-        <button id="refresh-btn" onclick="fetchRecipes(true)" aria-label="Refresh recipes" class="w-9 h-9 rounded-xl bg-kitchen-surface hover:bg-kitchen-elevated border border-kitchen-border flex items-center justify-center text-zinc-300 active:scale-95 transition">
-          <svg id="refresh-icon" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+        <!-- Notification Settings Gear Button -->
+        <button onclick="openSettingsModal()" aria-label="Notification settings" title="Notification Settings" class="w-9 h-9 rounded-full bg-kitchen-surface hover:bg-kitchen-elevated border border-kitchen-border flex items-center justify-center text-zinc-300 active:scale-90 transition">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
           </svg>
         </button>
       </div>
@@ -154,6 +156,71 @@
       </button>
     </div>
   </nav>
+
+  <!-- Notification Settings Modal -->
+  <div id="settings-modal" onclick="if (event.target === this) requestCloseTopModal()" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-kitchen-surface border-t sm:border border-kitchen-border w-full max-w-md rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl animate-slide-up">
+      <div class="p-4 border-b border-kitchen-border flex items-center justify-between">
+        <div class="flex items-center gap-2.5">
+          <span class="w-8 h-8 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+            </svg>
+          </span>
+          <div>
+            <h3 class="text-sm font-bold text-white">Discord Notifications</h3>
+            <p class="text-[11px] text-zinc-400">Configure automated MealSync alerts</p>
+          </div>
+        </div>
+        <button onclick="requestCloseTopModal()" class="w-8 h-8 rounded-full bg-kitchen-elevated text-zinc-400 hover:text-white flex items-center justify-center">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="p-4 space-y-3">
+        <div class="bg-kitchen-bg/70 border border-kitchen-border rounded-2xl p-3.5 space-y-3">
+          <label class="flex items-center justify-between gap-3 cursor-pointer">
+            <div>
+              <p class="text-xs font-semibold text-zinc-100">Saturday Evening Reminder</p>
+              <p class="text-[11px] text-zinc-400">7:00 PM check-in listing queued meals before sync</p>
+            </div>
+            <input id="setting-sat-reminder" type="checkbox" checked class="w-4 h-4 rounded accent-amber-500" />
+          </label>
+
+          <div class="h-px bg-kitchen-border"></div>
+
+          <label class="flex items-center justify-between gap-3 cursor-pointer">
+            <div>
+              <p class="text-xs font-semibold text-zinc-100">Sunday Morning Sync Summary</p>
+              <p class="text-[11px] text-zinc-400">8:00 AM alert when Keep Shopping List updates</p>
+            </div>
+            <input id="setting-sun-summary" type="checkbox" checked class="w-4 h-4 rounded accent-amber-500" />
+          </label>
+
+          <div class="h-px bg-kitchen-border"></div>
+
+          <label class="flex items-center justify-between gap-3 cursor-pointer">
+            <div>
+              <p class="text-xs font-semibold text-zinc-100">Manual Mid-Week Batch Alerts</p>
+              <p class="text-[11px] text-zinc-400">Also notify Discord when tapping Add to Shopping List</p>
+            </div>
+            <input id="setting-manual-sync" type="checkbox" class="w-4 h-4 rounded accent-amber-500" />
+          </label>
+        </div>
+
+        <div class="flex items-center gap-2.5 pt-1">
+          <button onclick="requestCloseTopModal()" class="flex-1 py-2.5 rounded-xl bg-kitchen-elevated text-zinc-300 text-xs font-semibold border border-kitchen-border">
+            Cancel
+          </button>
+          <button id="save-settings-btn" onclick="saveNotificationSettings()" class="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 text-zinc-950 text-xs font-bold shadow-lg shadow-amber-500/20 active:scale-95 transition">
+            Save Preferences
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- Full-Screen Cooking / Recipe Detail Modal -->
   <div id="recipe-modal" onclick="if (event.target === this) requestCloseTopModal()" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center">
@@ -296,6 +363,7 @@
   <script>
     const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyPuBvRVzjYGPK10GZZ0DvJgyY3fzmpus5uA0bqfsao11TjjiPxfp-w6zUIfXyiv6KPpw/exec';
     const LOCAL_CACHE_KEY = 'mealsync_recipes_cache_v2';
+    const LOCAL_SETTINGS_KEY = 'mealsync_settings_cache_v1';
     const SESSION_TAB_KEY = 'mealsync_active_tab';
     const IS_SANDBOX_PREVIEW = window.location.protocol === 'blob:' || window.location.hostname.includes('scf.usercontent.goog');
 
@@ -369,7 +437,6 @@
       }
     ];
 
-    // Preserve active tab across page refreshes in the same session, but cold-open to 'deck'
     let initialTab = 'deck';
     try {
       const savedTab = sessionStorage.getItem(SESSION_TAB_KEY);
@@ -379,12 +446,17 @@
     } catch (e) {}
 
     let state = {
-      activeTab: initialTab, // 'deck' | 'vault'
-      vaultFilter: 'all', // 'all' | 'favorites' | 'queued' | 'archived'
-      vaultCategory: 'all', // 'all' | any preset or custom category tag
-      vaultSort: 'favorites', // 'favorites' | 'az' | 'recent'
+      activeTab: initialTab,
+      vaultFilter: 'all',
+      vaultCategory: 'all',
+      vaultSort: 'favorites',
       searchQuery: '',
       recipes: [],
+      settings: {
+        discord_saturday_reminder: true,
+        discord_sunday_summary: true,
+        discord_manual_sync: false
+      },
       checkedIngredients: {},
       isLoading: true,
       isSyncing: false,
@@ -394,7 +466,7 @@
       pendingCoverRecipeId: null,
       pickerMode: 'scan',
       cameraStream: null,
-      modalStack: [] // Tracks open modals so native Android/iOS back swipe closes top modal first
+      modalStack: []
     };
 
     function escapeHtml(str) {
@@ -407,7 +479,6 @@
         .replace(/'/g, '&#39;');
     }
 
-    // Parse comma-separated Categories column (with fallback auto-inference if empty)
     function getRecipeCategories(recipe) {
       const raw = String(recipe.Categories || recipe.Category || '').trim();
       if (raw) {
@@ -430,7 +501,6 @@
       return inferred.slice(0, 3);
     }
 
-    // Merge preset categories with any custom tags found across recipes in the Sheet
     function getAllAvailableCategories() {
       const seen = new Set(PRESET_CATEGORIES.map(c => c.toLowerCase()));
       const combined = [...PRESET_CATEGORIES];
@@ -474,6 +544,7 @@
       else if (top === 'picker') closeSourcePickerDOM();
       else if (top === 'scan') closeScanModalDOM();
       else if (top === 'recipe') closeRecipeModalDOM();
+      else if (top === 'settings') closeSettingsModalDOM();
     }
 
     window.addEventListener('popstate', () => {
@@ -498,35 +569,35 @@
       }, 3200);
     }
 
-    function setConnectionStatus(status, label) {
+    // Compact Interactive Icon Status Pill (Green Check = Live, Yellow Spin = Syncing, Red X = Offline)
+    function setConnectionStatus(status) {
       const pill = document.getElementById('sync-status-pill');
-      const text = document.getElementById('sync-status-text');
-      if (!pill || !text) return;
+      if (!pill) return;
 
-      text.textContent = label;
       if (status === 'error') {
-        pill.className = 'flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/20';
-        pill.querySelector('span').className = 'w-1.5 h-1.5 rounded-full bg-rose-400';
+        pill.title = 'Offline / Error — Tap to retry';
+        pill.className = 'w-9 h-9 rounded-full flex items-center justify-center bg-rose-500/15 text-rose-400 border border-rose-500/30 active:scale-90 transition';
+        pill.innerHTML = `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.6" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>`;
       } else if (status === 'syncing') {
-        pill.className = 'flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20';
-        pill.querySelector('span').className = 'w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse';
+        pill.title = 'Syncing with Google Sheet...';
+        pill.className = 'w-9 h-9 rounded-full flex items-center justify-center bg-amber-500/15 text-amber-400 border border-amber-500/30 active:scale-90 transition';
+        pill.innerHTML = `<svg class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>`;
       } else {
-        pill.className = 'flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20';
-        pill.querySelector('span').className = 'w-1.5 h-1.5 rounded-full bg-emerald-400';
+        pill.title = 'Live — Tap to refresh';
+        pill.className = 'w-9 h-9 rounded-full flex items-center justify-center bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 active:scale-90 transition';
+        pill.innerHTML = `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.6" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>`;
       }
     }
 
     function saveLocalCache() {
       try {
         localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(state.recipes));
+        localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify(state.settings));
       } catch (e) {}
     }
 
-    // Fetch all recipes from live Google Sheet via Apps Script
     async function fetchRecipes(showFeedback = false) {
-      const refreshIcon = document.getElementById('refresh-icon');
-      if (refreshIcon) refreshIcon.classList.add('animate-spin');
-      setConnectionStatus('syncing', 'Syncing');
+      setConnectionStatus('syncing');
 
       try {
         const url = `${APPS_SCRIPT_URL}?action=list&_t=${Date.now()}`;
@@ -536,15 +607,18 @@
         if (!data.ok) {
           if (String(data.error).toLowerCase().includes('unauthorized')) {
             state.authWarning = true;
-            setConnectionStatus('error', 'Auth Check');
+            setConnectionStatus('error');
           } else {
             throw new Error(data.error || 'Failed to load recipes');
           }
         } else {
           state.authWarning = false;
           state.recipes = Array.isArray(data.recipes) ? data.recipes : [];
+          if (data.settings && typeof data.settings === 'object') {
+            state.settings = { ...state.settings, ...data.settings };
+          }
           saveLocalCache();
-          setConnectionStatus('live', 'Live');
+          setConnectionStatus('live');
           if (showFeedback) showToast('Synced with Google Sheet', 'success');
         }
       } catch (err) {
@@ -552,16 +626,15 @@
           if (!state.recipes.length) {
             state.recipes = [...DEMO_FALLBACK_RECIPES];
           }
-          setConnectionStatus('live', 'Preview');
+          setConnectionStatus('live');
           if (showFeedback) showToast('Preview mode (network sandboxed)', 'info');
         } else {
           console.warn('Fetch warning:', err);
-          setConnectionStatus('error', 'Offline');
+          setConnectionStatus('error');
           if (showFeedback) showToast(`Sync error: ${err.message}`, 'error');
         }
       } finally {
         state.isLoading = false;
-        if (refreshIcon) refreshIcon.classList.remove('animate-spin');
         render();
       }
     }
@@ -578,7 +651,49 @@
       return res.json();
     }
 
-    // Optimistic recipe updates (Status, Is_Favorite, Last_Planned_Date, Image_URL, Categories)
+    // Notification Settings Modal
+    function openSettingsModal() {
+      document.getElementById('setting-sat-reminder').checked = Boolean(state.settings.discord_saturday_reminder);
+      document.getElementById('setting-sun-summary').checked = Boolean(state.settings.discord_sunday_summary);
+      document.getElementById('setting-manual-sync').checked = Boolean(state.settings.discord_manual_sync);
+      document.getElementById('settings-modal').classList.remove('hidden');
+      pushModalHistory('settings');
+    }
+
+    function closeSettingsModalDOM() {
+      document.getElementById('settings-modal')?.classList.add('hidden');
+    }
+
+    async function saveNotificationSettings() {
+      const btn = document.getElementById('save-settings-btn');
+      const nextSettings = {
+        discord_saturday_reminder: document.getElementById('setting-sat-reminder').checked,
+        discord_sunday_summary: document.getElementById('setting-sun-summary').checked,
+        discord_manual_sync: document.getElementById('setting-manual-sync').checked
+      };
+
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
+
+      try {
+        const res = await postToAppsScript({
+          action: 'save_settings',
+          settings: nextSettings
+        });
+        if (!res.ok) throw new Error(res.error || 'Failed to save settings');
+
+        state.settings = res.settings ? { ...state.settings, ...res.settings } : nextSettings;
+        saveLocalCache();
+        requestCloseTopModal();
+        showToast('Notification settings saved!', 'success');
+      } catch (err) {
+        showToast(`Could not save: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Save Preferences';
+      }
+    }
+
     async function updateRecipe(recipeId, updates, toastMsg = '') {
       const idx = state.recipes.findIndex(r => String(r.Recipe_ID) === String(recipeId));
       if (idx === -1) return;
@@ -1444,7 +1559,6 @@
           if (dateCmp !== 0) return dateCmp;
           return String(a.Title || '').localeCompare(String(b.Title || ''), undefined, { sensitivity: 'base' });
         }
-        // Default: 'favorites' -> Favorites first, then A-Z
         if (Boolean(a.Is_Favorite) !== Boolean(b.Is_Favorite)) {
           return a.Is_Favorite ? -1 : 1;
         }
@@ -1632,9 +1746,15 @@
         try {
           state.recipes = JSON.parse(cached);
           state.isLoading = false;
-          render();
         } catch (e) {}
       }
+      const cachedSettings = localStorage.getItem(LOCAL_SETTINGS_KEY);
+      if (cachedSettings) {
+        try {
+          state.settings = { ...state.settings, ...JSON.parse(cachedSettings) };
+        } catch (e) {}
+      }
+      render();
       fetchRecipes(false);
     });
   </script>
