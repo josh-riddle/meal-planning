@@ -1,0 +1,28 @@
+name: MealSync Saturday Evening Reminder
+
+on:
+  schedule:
+    # Runs every Saturday at 7:00 PM Central (01:00 UTC Sunday)
+    - cron: '0 1 * * 0'
+  workflow_dispatch:
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install requests
+        run: pip install requests
+
+      - name: Send Saturday Discord Reminder
+        env:
+          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python saturday_reminder.py
