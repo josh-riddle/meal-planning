@@ -236,6 +236,35 @@
   <input id="cover-photo-camera-input" type="file" accept="image/*" capture="environment" class="hidden" onchange="handleCoverPhotoSelected(event)" />
   <input id="cover-photo-gallery-input" type="file" accept="image/*" class="hidden" onchange="handleCoverPhotoSelected(event)" />
 
+  <!-- Camera vs Gallery Action Sheet Modal -->
+  <div id="source-picker-modal" onclick="if (event.target === this) closeSourcePicker()" class="fixed inset-0 z-[55] hidden bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-kitchen-surface border-t sm:border border-kitchen-border w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-4 space-y-3 shadow-2xl animate-slide-up">
+      <div class="flex items-center justify-between px-1">
+        <h3 id="source-picker-title" class="text-sm font-bold text-white">Scan Recipe</h3>
+        <button type="button" onclick="closeSourcePicker()" class="w-8 h-8 rounded-full bg-kitchen-elevated text-zinc-400 hover:text-white flex items-center justify-center">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5">
+        <button type="button" onclick="selectImageSource('camera')" class="p-4 rounded-2xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 flex flex-col items-center justify-center gap-2 text-amber-400 active:scale-95 transition">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+          </svg>
+          <span class="text-xs font-bold">Take Photo</span>
+        </button>
+        <button type="button" onclick="selectImageSource('gallery')" class="p-4 rounded-2xl bg-kitchen-elevated hover:bg-zinc-700 border border-kitchen-border flex flex-col items-center justify-center gap-2 text-zinc-200 active:scale-95 transition">
+          <svg class="w-6 h-6 text-amber-400" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+          </svg>
+          <span class="text-xs font-bold">Photo Gallery</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Live In-App Camera Viewfinder Modal (Bypasses Android PWA Gallery-Only Intent) -->
   <div id="live-camera-modal" class="fixed inset-0 z-[60] hidden bg-black flex flex-col">
     <div class="p-4 flex items-center justify-between bg-black/70 backdrop-blur-md z-10">
@@ -269,6 +298,60 @@
     // Hardcoded Google Apps Script Web App Endpoint (Meal Planning App Database)
     const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyPuBvRVzjYGPK10GZZ0DvJgyY3fzmpus5uA0bqfsao11TjjiPxfp-w6zUIfXyiv6KPpw/exec';
     const LOCAL_CACHE_KEY = 'mealsync_recipes_cache_v1';
+    const IS_SANDBOX_PREVIEW = window.location.protocol === 'blob:' || window.location.hostname.includes('scf.usercontent.goog');
+
+    const DEMO_FALLBACK_RECIPES = [
+      {
+        Recipe_ID: '1fda016f6b41',
+        Title: 'Pineapple BBQ Chicken with Bacon',
+        URL: 'https://allnutritious.com/pineapple-bbq-chicken-with-bacon/',
+        Image_URL: 'https://allnutritious.com/wp-content/uploads/2024/09/Pineapple-BBQ-Chicken-with-Bacon-featured.jpg',
+        Prep_Time: '40 min',
+        Ingredients_JSON: [
+          '4 chicken breasts (skinless and boneless)',
+          '1 cup BBQ sauce (low sugar)',
+          '1 cup pineapple (diced)',
+          '6 strips bacon (cooked and diced)',
+          '1/4 red onion (sliced)',
+          '1 cup Mozzarella cheese (shredded)'
+        ],
+        Instructions_JSON: [
+          'Preheat oven to 400F and spray a baking dish with oil.',
+          'Season chicken breasts with salt and pepper and brush with BBQ sauce.',
+          'Top with diced pineapple, bacon, red onion, and mozzarella cheese.',
+          'Bake 25-30 minutes until cooked through, then broil 3 minutes.'
+        ],
+        Status: 'Planned',
+        Is_Favorite: true,
+        Last_Planned_Date: '2026-12-06'
+      },
+      {
+        Recipe_ID: 'f1af20ac34f7',
+        Title: '30-Minute Mongolian Beef',
+        URL: 'https://tasteandsee.com/mongolian-beef/',
+        Image_URL: '',
+        Prep_Time: '30 mins',
+        Ingredients_JSON: [
+          '1.5 lbs sirloin steak (thinly sliced)',
+          '1/4 cup cornstarch',
+          '2 tbsp canola oil',
+          '1 tbsp fresh grated ginger',
+          '4 cloves garlic, minced',
+          '1/2 cup reduced sodium tamari or soy sauce',
+          '1/3 cup brown sugar',
+          '4 scallions, cut into 2-inch pieces'
+        ],
+        Instructions_JSON: [
+          'Toss sliced steak in cornstarch and let rest 10 minutes.',
+          'Sear steak in hot oil in a single layer until browned; remove.',
+          'Simmer garlic, ginger, soy sauce, water, and brown sugar until glossy.',
+          'Toss steak and scallions back into the sauce for 1 minute and serve.'
+        ],
+        Status: 'Planned',
+        Is_Favorite: false,
+        Last_Planned_Date: '2026-12-06'
+      }
+    ];
 
     let state = {
       activeTab: 'deck', // 'deck' | 'vault'
@@ -362,9 +445,17 @@
           if (showFeedback) showToast('Synced with Google Sheet', 'success');
         }
       } catch (err) {
-        console.error('Fetch error:', err);
-        setConnectionStatus('error', 'Offline');
-        if (showFeedback) showToast(`Sync error: ${err.message}`, 'error');
+        if (IS_SANDBOX_PREVIEW) {
+          if (!state.recipes.length) {
+            state.recipes = [...DEMO_FALLBACK_RECIPES];
+          }
+          setConnectionStatus('live', 'Preview');
+          if (showFeedback) showToast('Preview mode (network sandboxed)', 'info');
+        } else {
+          console.warn('Fetch warning:', err);
+          setConnectionStatus('error', 'Offline');
+          if (showFeedback) showToast(`Sync error: ${err.message}`, 'error');
+        }
       } finally {
         state.isLoading = false;
         if (refreshIcon) refreshIcon.classList.remove('animate-spin');
@@ -374,6 +465,9 @@
 
     // Helper for Apps Script POST requests (text/plain avoids CORS preflight issues)
     async function postToAppsScript(payload) {
+      if (IS_SANDBOX_PREVIEW) {
+        return { ok: true, simulated: true };
+      }
       const res = await fetch(APPS_SCRIPT_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -843,107 +937,6 @@
         await uploadCompressedCoverPhoto(compressed);
       } catch (err) {
         showToast(`Photo upload failed: ${err.message}`, 'error');
-      }
-    }
-
-    async function handleScanFileSelected(event) {
-      const file = event.target.files?.[0];
-      if (!file) return;
-
-      try {
-        showToast('Preparing photo...', 'info');
-        const compressed = await compressImageFile(file, 1150, 0.84);
-        state.pendingScan = compressed;
-        document.getElementById('scan-preview-img').src = compressed.dataUrl;
-        document.getElementById('scan-save-cover').checked = true;
-        document.getElementById('scan-queue-now').checked = false;
-        document.getElementById('scan-modal').classList.remove('hidden');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-    }
-
-    function closeScanModal() {
-      document.getElementById('scan-modal').classList.add('hidden');
-      state.pendingScan = null;
-    }
-
-    async function submitRecipeScan() {
-      if (!state.pendingScan) return;
-      const btn = document.getElementById('scan-submit-btn');
-      const saveCover = document.getElementById('scan-save-cover').checked;
-      const queueNow = document.getElementById('scan-queue-now').checked;
-
-      btn.disabled = true;
-      btn.textContent = 'Scanning with Gemini...';
-
-      try {
-        const data = await postToAppsScript({
-          action: 'parse_recipe_image',
-          image_base64: state.pendingScan.base64,
-          mime_type: state.pendingScan.mimeType,
-          save_cover_photo: saveCover,
-          queue_immediately: queueNow
-        });
-
-        if (!data.ok || !data.recipe) {
-          throw new Error(data.error || 'Could not extract recipe from photo');
-        }
-
-        state.recipes.unshift(data.recipe);
-        saveLocalCache();
-        closeScanModal();
-        render();
-        showToast(`Saved "${data.recipe.Title}"!`, 'success');
-      } catch (err) {
-        showToast(`Scan failed: ${err.message}`, 'error');
-      } finally {
-        btn.disabled = false;
-        btn.textContent = 'Extract & Save Recipe';
-      }
-    }
-
-    // Trigger custom cover photo upload for an existing recipe
-    function triggerCoverPhotoUpload(recipeId) {
-      state.pendingCoverRecipeId = recipeId;
-      state.pickerMode = 'cover';
-      document.getElementById('source-picker-title').textContent = 'Update Dish Photo';
-      document.getElementById('source-picker-modal').classList.remove('hidden');
-    }
-
-    async function handleCoverPhotoSelected(event) {
-      const file = event.target.files?.[0];
-      const recipeId = state.pendingCoverRecipeId;
-      if (!file || !recipeId) return;
-
-      try {
-        showToast('Uploading dish photo...', 'info');
-        const compressed = await compressImageFile(file, 1000, 0.84);
-        const data = await postToAppsScript({
-          action: 'upload_recipe_photo',
-          recipe_id: recipeId,
-          image_base64: compressed.base64,
-          mime_type: compressed.mimeType
-        });
-
-        if (!data.ok || !data.image_url) {
-          throw new Error(data.error || 'Failed to upload dish photo');
-        }
-
-        const idx = state.recipes.findIndex(r => String(r.Recipe_ID) === String(recipeId));
-        if (idx !== -1) {
-          state.recipes[idx].Image_URL = data.image_url;
-          saveLocalCache();
-          render();
-          if (!document.getElementById('recipe-modal').classList.contains('hidden')) {
-            openRecipeModal(recipeId);
-          }
-        }
-        showToast('Cover photo updated!', 'success');
-      } catch (err) {
-        showToast(`Photo upload failed: ${err.message}`, 'error');
-      } finally {
-        state.pendingCoverRecipeId = null;
       }
     }
 
