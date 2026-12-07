@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#111317" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="MealSync" />
+  <title>MealSync — Meal Planner & Recipe Book</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link id="apple-touch-icon" rel="apple-touch-icon" href="./icon.svg" />
+  <link id="app-favicon" rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+          },
+          colors: {
+            kitchen: {
+              bg: '#111317',
+              surface: '#1a1d24',
+              elevated: '#232730',
+              border: '#2c313d',
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    * {
+      -webkit-tap-highlight-color: transparent;
+    }
+    body {
+      font-family: 'Inter', system-ui, sans-serif;
+      background-color: #111317;
+      color: #f4f4f5;
+      overscroll-behavior-y: none;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+    @keyframes slideUp {
+      from { transform: translateY(100%); opacity: 0; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .animate-slide-up {
+      animation: slideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+  </style>
+</head>
+<!-- ... existing code ... -->
+    // Boot: generate PWA icons/manifest, register offline Service Worker, and load recipes
+    function initPWA() {
+      try {
+        // Render the exact steaming-bowl squircle emblem onto an offscreen canvas for Android & iOS home screens
+        function renderAppIconDataUrl(size) {
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+
+          // Deep kitchen background (#111317)
+          ctx.fillStyle = '#111317';
+          ctx.fillRect(0, 0, size, size);
+
+          // Framed amber squircle matching the header badge
+          const pad = size * 0.14;
+          const box = size - pad * 2;
+          const radius = size * 0.22;
+
+          ctx.beginPath();
+          ctx.moveTo(pad + radius, pad);
+          ctx.lineTo(pad + box - radius, pad);
+          ctx.quadraticCurveTo(pad + box, pad, pad + box, pad + radius);
+          ctx.lineTo(pad + box, pad + box - radius);
+          ctx.quadraticCurveTo(pad + box, pad + box, pad + box - radius, pad + box);
+          ctx.lineTo(pad + radius, pad + box);
+          ctx.quadraticCurveTo(pad, pad + box, pad, pad + box - radius);
+          ctx.lineTo(pad, pad + radius);
+          ctx.quadraticCurveTo(pad, pad, pad + radius, pad);
+          ctx.closePath();
+
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+          ctx.fill();
+          ctx.lineWidth = Math.max(2, size * 0.022);
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
+          ctx.stroke();
+
+          // Steaming bowl icon scaled from the 24x24 header SVG viewBox
+          const iconBox = size * 0.46;
+          const offset = (size - iconBox) / 2;
+          const scale = iconBox / 24;
+
+          ctx.save();
+          ctx.translate(offset, offset);
+          ctx.scale(scale, scale);
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 2.1;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+    // Boot: generate crisp PNG fallback icons for iOS Safari, register static Service Worker, and load recipes
+    function initPWA() {
+      try {
+        // Render the exact steaming-bowl squircle emblem onto a 512x512 PNG for iOS Safari apple-touch-icon
+        function renderAppIconDataUrl(size) {
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+
+          // Deep kitchen background (#111317)
+          ctx.fillStyle = '#111317';
+          ctx.fillRect(0, 0, size, size);
+
+          // Framed amber squircle matching the header badge
+          const pad = size * 0.14;
+          const box = size - pad * 2;
+          const radius = size * 0.22;
+
+          ctx.beginPath();
+          ctx.moveTo(pad + radius, pad);
+          ctx.lineTo(pad + box - radius, pad);
+          ctx.quadraticCurveTo(pad + box, pad, pad + box, pad + radius);
+          ctx.lineTo(pad + box, pad + box - radius);
+          ctx.quadraticCurveTo(pad + box, pad + box, pad + box - radius, pad + box);
+          ctx.lineTo(pad + radius, pad + box);
+          ctx.quadraticCurveTo(pad, pad + box, pad, pad + box - radius);
+          ctx.lineTo(pad, pad + radius);
+          ctx.quadraticCurveTo(pad, pad, pad + radius, pad);
+          ctx.closePath();
+
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+          ctx.fill();
+          ctx.lineWidth = Math.max(2, size * 0.022);
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
+          ctx.stroke();
+
+          // Steaming bowl icon scaled from the 24x24 header SVG viewBox
+          const iconBox = size * 0.46;
+          const offset = (size - iconBox) / 2;
+          const scale = iconBox / 24;
+
+          ctx.save();
+          ctx.translate(offset, offset);
+          ctx.scale(scale, scale);
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 2.1;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+
+          // Bowl rim & half-circle body
+          ctx.beginPath();
+          ctx.moveTo(3, 12);
+          ctx.lineTo(21, 12);
+          ctx.arc(12, 12, 9, 0, Math.PI, false);
+          ctx.closePath();
+          ctx.stroke();
+
+          // Base foot
+          ctx.beginPath();
+          ctx.moveTo(8, 21);
+          ctx.lineTo(16, 21);
+          ctx.stroke();
+
+          // Three steam wisps
+          [
+            { x: 8.5, y: 3.5 },
+            { x: 12.0, y: 2.5 },
+            { x: 15.5, y: 3.5 }
+          ].forEach(w => {
+            ctx.beginPath();
+            ctx.moveTo(w.x, w.y);
+            ctx.quadraticCurveTo(w.x + 1.1, w.y + 1.6, w.x, w.y + 3.2);
+            ctx.stroke();
+          });
+
+          ctx.restore();
+          return canvas.toDataURL('image/png');
+        }
+
+        const appleIconLink = document.getElementById('apple-touch-icon');
+        if (appleIconLink) appleIconLink.href = renderAppIconDataUrl(512);
+
+        // Register real sw.js file so Android Chrome enables native PWA installation
+        if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost')) {
+          navigator.serviceWorker.register('./sw.js').catch(err => console.warn('SW registration failed:', err));
+        }
+      } catch (err) {
+        console.warn('PWA setup skipped:', err);
+      }
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      initPWA();
+      const cached = localStorage.getItem(LOCAL_CACHE_KEY);
+      if (cached) {
+        try {
+          state.recipes = JSON.parse(cached);
+          state.isLoading = false;
+          render();
+        } catch (e) {}
+      }
+      fetchRecipes(false);
+    });
+  </script>
+</body>
+</html>
