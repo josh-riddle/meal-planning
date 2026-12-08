@@ -470,6 +470,8 @@
       modalStack: []
     };
 
+    const _tagSaveTimers = {};
+
     function escapeHtml(str) {
       if (str === null || str === undefined) return '';
       return String(str)
@@ -570,7 +572,6 @@
       }, 3200);
     }
 
-    // Compact Interactive Icon Status Pill (Green Check = Live, Yellow Spin = Syncing, Red X = Offline)
     function setConnectionStatus(status) {
       const pill = document.getElementById('sync-status-pill');
       if (!pill) return;
@@ -736,6 +737,47 @@
       }
     }
 
+    function scheduleDebouncedCategorySave(recipeId, joined) {
+      const idx = state.recipes.findIndex(r => String(r.Recipe_ID) === String(recipeId));
+      if (idx === -1) return;
+
+      if (!_tagSaveTimers[recipeId]) {
+        _tagSaveTimers[recipeId] = {
+          baseline: state.recipes[idx].Categories,
+          timer: null
+        };
+      }
+
+      state.recipes[idx].Categories = joined;
+      saveLocalCache();
+      render();
+      renderRecipeModalContent(recipeId);
+
+      clearTimeout(_tagSaveTimers[recipeId].timer);
+      _tagSaveTimers[recipeId].timer = setTimeout(async () => {
+        const baseline = _tagSaveTimers[recipeId].baseline;
+        delete _tagSaveTimers[recipeId];
+        showToast(`Saved tags: ${joined || 'None'}`, 'success');
+
+        try {
+          const data = await postToAppsScript({
+            action: 'update_recipe',
+            recipe_id: recipeId,
+            categories: joined
+          });
+          if (!data.ok) throw new Error(data.error || 'Tag save failed');
+        } catch (err) {
+          const revertIdx = state.recipes.findIndex(r => String(r.Recipe_ID) === String(recipeId));
+          if (revertIdx !== -1) {
+            state.recipes[revertIdx].Categories = baseline;
+            saveLocalCache();
+            render();
+          }
+          showToast(`Could not save tags: ${err.message}`, 'error');
+        }
+      }, 600);
+    }
+
     function toggleRecipeCategory(recipeId, cat) {
       const recipe = state.recipes.find(r => String(r.Recipe_ID) === String(recipeId));
       if (!recipe) return;
@@ -744,9 +786,7 @@
       const next = exists
         ? current.filter(c => c.toLowerCase() !== cat.toLowerCase())
         : [...current, cat];
-      const joined = next.join(', ');
-      updateRecipe(recipeId, { categories: joined }, `Updated tags: ${joined || 'None'}`);
-      renderRecipeModalContent(recipeId);
+      scheduleDebouncedCategorySave(recipeId, next.join(', '));
     }
 
     function handleAddCustomCategory(event, recipeId) {
@@ -767,9 +807,7 @@
       }
 
       const next = [...current, cleanTag];
-      const joined = next.join(', ');
-      updateRecipe(recipeId, { categories: joined }, `Added "${cleanTag}" tag`);
-      renderRecipeModalContent(recipeId);
+      scheduleDebouncedCategorySave(recipeId, next.join(', '));
     }
 
     function toggleQueue(recipeId) {
@@ -890,6 +928,7 @@
       const queued = state.recipes.filter(r => r.Status === 'Queued');
       if (!queued.length || state.isSyncing) return;
 
+      const batchIds = queued.map(r => String(r.Recipe_ID));
       const btn = document.getElementById('push-batch-btn');
       state.isSyncing = true;
       if (btn) {
@@ -911,11 +950,21 @@
         });
         saveLocalCache();
         showToast('Syncing to Keep (~25s)...', 'success');
-        setTimeout(() => fetchRecipes(false), 18000);
-        setTimeout(() => {
-          state.syncingUntil = 0;
-          fetchRecipes(false);
-        }, 38000);
+
+        setTimeout(async () => {
+          await fetchRecipes(false);
+          const stillUnconfirmed = state.recipes.some(
+            r => batchIds.includes(String(r.Recipe_ID)) && !r.Ingredients_JSON?.length && r.URL
+          );
+          if (stillUnconfirmed) {
+            setTimeout(() => {
+              state.syncingUntil = 0;
+              fetchRecipes(false);
+            }, 16000);
+          } else {
+            state.syncingUntil = 0;
+          }
+        }, 22000);
       } catch (err) {
         showToast(`Sync trigger failed: ${err.message}`, 'error');
       } finally {
