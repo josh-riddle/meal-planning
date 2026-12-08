@@ -15,7 +15,8 @@ from google.genai import types
 # ==============================================================================
 # Configuration & Constants
 # ==============================================================================
-KEEP_DEVICE_ID = "0123456789abcdef"
+KEEP_DEVICE_ID = "a4f89c2e71b305d9"  # Must match mint_token.py
+KEEP_STATE_FILE = ".keep_session_cache.json"
 MEAL_IDEAS_NOTE_TITLE = "Meal Ideas"
 SHOPPING_LIST_NOTE_TITLE = "Shopping List"
 PWA_URL = "https://josh-riddle.github.io/meal-planning/"
@@ -92,15 +93,63 @@ def infer_categories_from_text(title: str, ingredients: List[str]) -> str:
 
 
 # ==============================================================================
-# 1. Google Keep Helpers
+# 1. Google Keep Helpers (With Session State Caching & Expiry Alert)
 # ==============================================================================
-def login_keep() -> gkeepapi.Keep:
+def send_discord_token_expired(webhook_url: str, err_msg: str) -> None:
+    if not webhook_url:
+        return
+    embed = {
+        "title": "⚠️ MealSync Google Keep Session Expired",
+        "url": PWA_URL,
+        "description": (
+            f"Google signed out the Keep sync session (`{err_msg}`).\n\n"
+            f"Open **[MealSync]({PWA_URL}) → ⚙️ Settings → Reconnect Keep** for a 1-tap refresh!"
+        ),
+        "color": 15158332,  # Red
+    }
+    try:
+        requests.post(webhook_url, json={"embeds": [embed]}, timeout=15)
+    except Exception as exc:
+        print(f"[Discord] Failed to send expiry alert: {exc}")
+
+
+def login_keep(discord_webhook_url: str) -> gkeepapi.Keep:
     email = os.environ["GOOGLE_EMAIL"].strip()
     master_token = os.environ["GKEEP_MASTER_TOKEN"].strip()
 
     keep = gkeepapi.Keep()
-    keep.authenticate(email, master_token, device_id=KEEP_DEVICE_ID)
-    keep.sync()
+    resumed = False
+
+    # 1. Try resuming cached Keep session first to avoid triggering OAuth sign-in logs
+    if os.path.exists(KEEP_STATE_FILE):
+        try:
+            with open(KEEP_STATE_FILE, "r", encoding="utf-8") as f:
+                cached_state = json.load(f)
+            keep.resume(email, master_token, state=cached_state, device_id=KEEP_DEVICE_ID)
+            keep.sync()
+            resumed = True
+            print("Resumed cached Google Keep session cleanly.")
+        except Exception as exc:
+            print(f"[Keep Cache] Cached session resume failed ({exc}); falling back to authenticate...")
+            keep = gkeepapi.Keep()
+
+    # 2. Fall back to master token authentication if no valid cache exists
+    if not resumed:
+        try:
+            keep.authenticate(email, master_token, device_id=KEEP_DEVICE_ID)
+            keep.sync()
+            print("Authenticated Google Keep with master token.")
+        except Exception as exc:
+            send_discord_token_expired(discord_webhook_url, str(exc))
+            raise
+
+    # 3. Save updated session state for GitHub Actions cache
+    try:
+        with open(KEEP_STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(keep.dump(), f)
+    except Exception as exc:
+        print(f"[Keep Cache] Could not write session cache: {exc}")
+
     return keep
 
 
@@ -461,7 +510,7 @@ def send_discord_sync_summary(
     embed = {
         "title": heading,
         "url": PWA_URL,
-        "color": 16098851,  # Warm Amber (#F5A623)
+        "color": 16098851,
         "fields": [
             {"name": "Meals Moved On Deck", "value": meals_text, "inline": False},
             {
@@ -491,19 +540,23 @@ def main():
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     is_scheduled = event_name == "schedule"
 
+    # A. Check Google Sheet FIRST (avoids unnecessary Google Keep calls on empty manual triggers)
+    queued_sheet_rows, settings = fetch_queued_and_settings(apps_script_url)
+    print(f"Found {len(queued_sheet_rows)} 'Queued' recipe(s) in Google Sheet.")
+
+    if not is_scheduled and not queued_sheet_rows:
+        print("Manual trigger with 0 queued recipes in Sheet — skipping Google Keep connection.")
+        return
+
     gemini_client = genai.Client(api_key=gemini_api_key)
-    keep = login_keep()
+    keep = login_keep(discord_webhook_url)
 
     meal_ideas_list = find_or_create_list(keep, MEAL_IDEAS_NOTE_TITLE)
     shopping_list = find_or_create_list(keep, SHOPPING_LIST_NOTE_TITLE)
 
-    # A. Gather new URLs from Google Keep "Meal Ideas"
+    # B. Gather new URLs from Google Keep "Meal Ideas"
     keep_links = get_unchecked_meal_idea_links(meal_ideas_list)
     print(f"Found {len(keep_links)} unchecked link(s) in Keep '{MEAL_IDEAS_NOTE_TITLE}'.")
-
-    # B. Gather existing "Queued" recipes + Notification Settings from Google Sheet
-    queued_sheet_rows, settings = fetch_queued_and_settings(apps_script_url)
-    print(f"Found {len(queued_sheet_rows)} 'Queued' recipe(s) in Google Sheet.")
 
     all_new_ingredients: List[str] = []
     sheet_upserts: List[dict] = []
