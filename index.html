@@ -92,11 +92,12 @@
         </button>
 
         <!-- Notification Settings Gear Button -->
-        <button onclick="openSettingsModal()" aria-label="Notification settings" title="Notification Settings" class="w-9 h-9 rounded-full bg-kitchen-surface hover:bg-kitchen-elevated border border-kitchen-border flex items-center justify-center text-zinc-300 active:scale-90 transition">
+        <button onclick="openSettingsModal()" aria-label="Notification settings" title="Settings & Keep Health" class="w-9 h-9 rounded-full bg-kitchen-surface hover:bg-kitchen-elevated border border-kitchen-border flex items-center justify-center text-zinc-300 active:scale-90 transition relative">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
             <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
           </svg>
+          <span id="gear-alert-dot" class="hidden absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400"></span>
         </button>
       </div>
     </div>
@@ -157,7 +158,7 @@
     </div>
   </nav>
 
-  <!-- Notification Settings Modal -->
+  <!-- Notification & Keep Health Settings Modal -->
   <div id="settings-modal" onclick="if (event.target === this) requestCloseTopModal()" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
     <div class="bg-kitchen-surface border-t sm:border border-kitchen-border w-full max-w-md rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl animate-slide-up">
       <div class="p-4 border-b border-kitchen-border flex items-center justify-between">
@@ -168,8 +169,8 @@
             </svg>
           </span>
           <div>
-            <h3 class="text-sm font-bold text-white">Discord Notifications</h3>
-            <p class="text-[11px] text-zinc-400">Configure automated MealSync alerts</p>
+            <h3 class="text-sm font-bold text-white">Notifications &amp; Sync Health</h3>
+            <p class="text-[11px] text-zinc-400">Discord alerts &amp; Google Keep bridge status</p>
           </div>
         </div>
         <button onclick="requestCloseTopModal()" class="w-8 h-8 rounded-full bg-kitchen-elevated text-zinc-400 hover:text-white flex items-center justify-center">
@@ -180,6 +181,25 @@
       </div>
 
       <div class="p-4 space-y-3">
+        <!-- Google Keep Sync Health Status Card -->
+        <div id="keep-status-card" class="bg-kitchen-bg/70 border border-kitchen-border rounded-2xl p-3.5 space-y-2">
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <p class="text-xs font-semibold text-zinc-100">Google Keep Sync Health</p>
+              <p id="keep-status-subtext" class="text-[11px] text-zinc-400">Dedicated collaborator bridge active</p>
+            </div>
+            <span id="keep-status-badge" class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+              Connected
+            </span>
+          </div>
+          <div id="keep-recovery-help" class="hidden pt-2 border-t border-kitchen-border/60 text-[11px] text-amber-300/90 space-y-1">
+            <p class="font-semibold">Automatic Keep login is paused to protect the account:</p>
+            <p class="text-zinc-400">1. Mint a fresh <code class="text-zinc-200">aas_et</code> token locally on your home PC.</p>
+            <p class="text-zinc-400">2. Update <code class="text-zinc-200">GKEEP_MASTER_TOKEN</code> in GitHub Secrets.</p>
+            <p class="text-zinc-400">3. Run <span class="text-zinc-200 font-medium">MealSync Keep &amp; Sheet Sync</span> manually in GitHub Actions.</p>
+          </div>
+        </div>
+
         <div class="bg-kitchen-bg/70 border border-kitchen-border rounded-2xl p-3.5 space-y-3">
           <label class="flex items-center justify-between gap-3 cursor-pointer">
             <div>
@@ -455,7 +475,8 @@
       settings: {
         discord_saturday_reminder: true,
         discord_sunday_summary: true,
-        discord_manual_sync: false
+        discord_manual_sync: false,
+        Keep_Auth_Status: 'OK'
       },
       checkedIngredients: {},
       isLoading: true,
@@ -591,6 +612,32 @@
       }
     }
 
+    function renderKeepHealthStatus() {
+      const badge = document.getElementById('keep-status-badge');
+      const subtext = document.getElementById('keep-status-subtext');
+      const helpBox = document.getElementById('keep-recovery-help');
+      const gearDot = document.getElementById('gear-alert-dot');
+      const status = String(state.settings.Keep_Auth_Status || 'OK').toUpperCase();
+
+      if (gearDot) {
+        if (status === 'EXPIRED') gearDot.classList.remove('hidden');
+        else gearDot.classList.add('hidden');
+      }
+
+      if (!badge || !subtext || !helpBox) return;
+      if (status === 'EXPIRED') {
+        badge.textContent = 'Token Expired';
+        badge.className = 'px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-400 border border-amber-500/35';
+        subtext.textContent = 'Sheet scraping active • Keep push paused';
+        helpBox.classList.remove('hidden');
+      } else {
+        badge.textContent = 'Connected';
+        badge.className = 'px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+        subtext.textContent = 'Dedicated collaborator bridge active';
+        helpBox.classList.add('hidden');
+      }
+    }
+
     function saveLocalCache() {
       try {
         localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(state.recipes));
@@ -631,6 +678,7 @@
             state.settings = { ...state.settings, ...data.settings };
           }
           saveLocalCache();
+          renderKeepHealthStatus();
           setConnectionStatus('live');
           if (showFeedback) showToast('Synced with Google Sheet', 'success');
         }
@@ -666,6 +714,7 @@
 
     // Notification Settings Modal
     function openSettingsModal() {
+      renderKeepHealthStatus();
       document.getElementById('setting-sat-reminder').checked = Boolean(state.settings.discord_saturday_reminder);
       document.getElementById('setting-sun-summary').checked = Boolean(state.settings.discord_sunday_summary);
       document.getElementById('setting-manual-sync').checked = Boolean(state.settings.discord_manual_sync);
@@ -695,7 +744,7 @@
         });
         if (!res.ok) throw new Error(res.error || 'Failed to save settings');
 
-        state.settings = res.settings ? { ...state.settings, ...res.settings } : nextSettings;
+        state.settings = res.settings ? { ...state.settings, ...res.settings } : { ...state.settings, ...nextSettings };
         saveLocalCache();
         requestCloseTopModal();
         showToast('Notification settings saved!', 'success');
@@ -1820,6 +1869,7 @@
           state.settings = { ...state.settings, ...JSON.parse(cachedSettings) };
         } catch (e) {}
       }
+      renderKeepHealthStatus();
       render();
       fetchRecipes(false);
     });
