@@ -1,7 +1,7 @@
 {
-  "name": "MealSync",
+  "name": "MealSync — Dinner & Grocery Assistant",
   "short_name": "MealSync",
-  "description": "Shared meal planner, recipe scanner, and Keep grocery batcher.",
+  "description": "Recipe vault, dinner planner, and automated Wooded Acres H-E-B grocery list sync.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
@@ -10,9 +10,9 @@
   "theme_color": "#111317",
   "icons": [
     {
-      "src": "./icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
+      "src": "./icon.png",
+      "sizes": "600x600 512x512 192x192",
+      "type": "image/png",
       "purpose": "any maskable"
     }
   ]
