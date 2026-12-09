@@ -1,8 +1,9 @@
-const CACHE_NAME = 'mealsync-v9';
+const CACHE_NAME = 'mealsync-v10';
 const ASSETS = [
   './',
   './index.html',
-  './manifest.json'
+  './manifest.json',
+  './icon.png'
 ];
 
 self.addEventListener('install', event => {
