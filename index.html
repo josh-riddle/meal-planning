@@ -10,8 +10,8 @@
   <meta name="apple-mobile-web-app-title" content="MealSync" />
   <title>MealSync — Dinner and Grocery Assistant</title>
   <link rel="manifest" href="./manifest.json" />
-  <link id="apple-touch-icon" rel="apple-touch-icon" href="./icon.svg" />
-  <link id="app-favicon" rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link id="apple-touch-icon" rel="apple-touch-icon" href="./icon.png" />
+  <link id="app-favicon" rel="icon" type="image/png" href="./icon.png" />
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -67,15 +67,9 @@
   <header class="sticky top-0 z-30 bg-kitchen-bg/90 backdrop-blur-md border-b border-kitchen-border px-4 py-3.5">
     <div class="max-w-xl mx-auto flex items-center justify-between gap-3">
       <div class="flex items-center gap-2.5 min-w-0">
-        <!-- Framed Squircle Steaming Bowl Emblem -->
-        <div class="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24">
-            <path d="M3 12h18a9 9 0 0 1-18 0Z"/>
-            <path d="M8 21h8"/>
-            <path d="M8.5 3.5c1 1.2 1 2.3 0 3.5"/>
-            <path d="M12 2.5c1 1.2 1 2.3 0 3.5"/>
-            <path d="M15.5 3.5c1 1.2 1 2.3 0 3.5"/>
-          </svg>
+        <!-- Framed Squircle Brand Icon -->
+        <div class="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 p-1.5 flex items-center justify-center shrink-0">
+          <img src="./icon.png" alt="MealSync" class="w-full h-full object-contain" />
         </div>
         <div class="truncate">
           <h1 class="text-base font-bold tracking-tight text-white leading-tight truncate">MealSync</h1>
@@ -543,7 +537,6 @@
       return combined;
     }
 
-    // Native Back-Swipe Modal Stack Management
     function pushModalHistory(modalName) {
       if (state.modalStack[state.modalStack.length - 1] === modalName) return;
       state.modalStack.push(modalName);
@@ -712,7 +705,6 @@
       return res.json();
     }
 
-    // Notification Settings Modal
     function openSettingsModal() {
       renderKeepHealthStatus();
       document.getElementById('setting-sat-reminder').checked = Boolean(state.settings.discord_saturday_reminder);
@@ -1309,7 +1301,6 @@
       }
     }
 
-    // Navigation, Sorting & Filtering
     function switchTab(tab) {
       state.activeTab = tab;
       try {
@@ -1339,7 +1330,6 @@
       renderVaultListOnly();
     }
 
-    // Cooking Mode & Recipe Detail Modal
     function openRecipeModal(recipeId) {
       renderRecipeModalContent(recipeId);
       const modal = document.getElementById('recipe-modal');
@@ -1481,7 +1471,6 @@
       renderRecipeModalContent(recipeId);
     }
 
-    // Render "On Deck" Tab (Status === 'Planned')
     function renderOnDeck() {
       const planned = state.recipes
         .filter(r => r.Status === 'Planned')
@@ -1563,7 +1552,6 @@
         <div class="space-y-4">${cardsHtml}</div>`;
     }
 
-    // Render "Recipe Book" Tab
     function renderVault() {
       const filters = [
         { id: 'all', label: 'All Saved' },
@@ -1772,78 +1760,8 @@
       }
     }
 
-    function renderAppIconDataUrl(size) {
-      const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-
-      ctx.fillStyle = '#111317';
-      ctx.fillRect(0, 0, size, size);
-
-      const pad = size * 0.14;
-      const box = size - pad * 2;
-      const radius = size * 0.22;
-      ctx.beginPath();
-      ctx.moveTo(pad + radius, pad);
-      ctx.lineTo(pad + box - radius, pad);
-      ctx.quadraticCurveTo(pad + box, pad, pad + box, pad + radius);
-      ctx.lineTo(pad + box, pad + box - radius);
-      ctx.quadraticCurveTo(pad + box, pad + box, pad + box - radius, pad + box);
-      ctx.lineTo(pad + radius, pad + box);
-      ctx.quadraticCurveTo(pad, pad + box, pad, pad + box - radius);
-      ctx.lineTo(pad, pad + radius);
-      ctx.quadraticCurveTo(pad, pad, pad + radius, pad);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
-      ctx.fill();
-      ctx.lineWidth = Math.max(2, size * 0.022);
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
-      ctx.stroke();
-
-      const iconBox = size * 0.46;
-      const offset = (size - iconBox) / 2;
-      const scale = iconBox / 24;
-      ctx.save();
-      ctx.translate(offset, offset);
-      ctx.scale(scale, scale);
-      ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 2.1;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-
-      ctx.beginPath();
-      ctx.moveTo(3, 12);
-      ctx.lineTo(21, 12);
-      ctx.arc(12, 12, 9, 0, Math.PI, false);
-      ctx.closePath();
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(8, 21);
-      ctx.lineTo(16, 21);
-      ctx.stroke();
-
-      [
-        { x: 8.5, y: 3.5 },
-        { x: 12.0, y: 2.5 },
-        { x: 15.5, y: 3.5 }
-      ].forEach(w => {
-        ctx.beginPath();
-        ctx.moveTo(w.x, w.y);
-        ctx.quadraticCurveTo(w.x + 1.1, w.y + 1.6, w.x, w.y + 3.2);
-        ctx.stroke();
-      });
-
-      ctx.restore();
-      return canvas.toDataURL('image/png');
-    }
-
     function initPWA() {
       try {
-        const appleIconLink = document.getElementById('apple-touch-icon');
-        if (appleIconLink) appleIconLink.href = renderAppIconDataUrl(512);
-
         if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost')) {
           navigator.serviceWorker.register('./sw.js').then(reg => {
             reg.update().catch(() => {});
