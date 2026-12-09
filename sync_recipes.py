@@ -1,7 +1,6 @@
 import os
 import re
 import json
-import time
 import hashlib
 import traceback
 from datetime import datetime, timezone
@@ -9,8 +8,6 @@ from urllib.parse import urlparse
 
 import requests
 from bs4 import BeautifulSoup
-import gspread
-from google.oauth2.service_account import Credentials
 import gkeepapi
 from google import genai
 from google.genai import types
@@ -21,14 +18,13 @@ from google.genai import types
 GOOGLE_EMAIL = os.environ.get("GOOGLE_EMAIL", "").strip()
 GKEEP_MASTER_TOKEN = os.environ.get("GKEEP_MASTER_TOKEN", "").strip()
 KEEP_DEVICE_ID = os.environ.get("KEEP_DEVICE_ID", "a4f89c2e71b305d9").strip()
-SPREADSHEET_ID = os.environ.get("SPREADSHEET_ID", "").strip()
-GCP_SA_KEY = os.environ.get("GCP_SA_KEY", "").strip()
+APPS_SCRIPT_URL = os.environ.get("APPS_SCRIPT_URL", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
 TRIGGER_SOURCE = os.environ.get("TRIGGER_SOURCE", "schedule").strip().lower()
 REPO_URL = "https://josh-riddle.github.io/meal-planning/"
 
-KEEP_STATE_PATH = ".keep_state_cache.json"
+KEEP_STATE_PATH = ".keep_session_cache.json"
 MEAL_IDEAS_TITLE = "Meal Ideas"
 SHOPPING_LIST_TITLE = "Shopping List"
 
@@ -43,89 +39,36 @@ HEADERS = {
 
 
 # ---------------------------------------------------------------------------
-# Discord Helpers
+# Discord & Apps Script Backend Helpers
 # ---------------------------------------------------------------------------
 def send_discord_message(content: str):
     if not DISCORD_WEBHOOK_URL:
         return
     try:
-        requests.post(
-            DISCORD_WEBHOOK_URL,
-            json={"content": content},
-            timeout=10,
-        )
+        requests.post(DISCORD_WEBHOOK_URL, json={"content": content}, timeout=10)
     except Exception as exc:
         print(f"[WARN] Discord webhook failed: {exc}")
 
 
-# ---------------------------------------------------------------------------
-# Google Sheets Client & Settings Helpers
-# ---------------------------------------------------------------------------
-def get_gspread_client():
-    creds_info = json.loads(GCP_SA_KEY)
-    scopes = [
-        "https://www.googleapis.com/auth/spreadsheets",
-        "https://www.googleapis.com/auth/drive",
-    ]
-    creds = Credentials.from_service_account_info(creds_info, scopes=scopes)
-    return gspread.authorize(creds)
+def apps_script_get() -> dict:
+    if not APPS_SCRIPT_URL:
+        raise RuntimeError("APPS_SCRIPT_URL environment variable is missing.")
+    resp = requests.get(APPS_SCRIPT_URL, timeout=25)
+    resp.raise_for_status()
+    return resp.json()
 
 
-def ensure_sheets_and_headers(spreadsheet):
-    # 1. Recipes sheet
-    try:
-        recipes_ws = spreadsheet.worksheet("Recipes")
-    except gspread.WorksheetNotFound:
-        recipes_ws = spreadsheet.add_worksheet(title="Recipes", rows=500, cols=15)
-
-    expected_headers = [
-        "ID",
-        "Title",
-        "URL",
-        "Image_URL",
-        "Category",
-        "Status",
-        "Ingredients_JSON",
-        "Added_At",
-        "Last_Cooked",
-        "Cook_Count",
-        "Notes",
-        "Keep_Synced_At",
-    ]
-    existing_headers = recipes_ws.row_values(1)
-    if not existing_headers:
-        recipes_ws.append_row(expected_headers)
-    else:
-        for idx, col_name in enumerate(expected_headers, start=1):
-            if idx > len(existing_headers) or existing_headers[idx - 1] != col_name:
-                recipes_ws.update_cell(1, idx, col_name)
-
-    # 2. Settings sheet
-    try:
-        settings_ws = spreadsheet.worksheet("Settings")
-    except gspread.WorksheetNotFound:
-        settings_ws = spreadsheet.add_worksheet(title="Settings", rows=50, cols=5)
-        settings_ws.append_row(["Key", "Value"])
-
-    return recipes_ws, settings_ws
-
-
-def read_settings(settings_ws) -> dict:
-    rows = settings_ws.get_all_values()
-    settings = {}
-    for row in rows[1:]:
-        if len(row) >= 2 and row[0].strip():
-            settings[row[0].strip()] = row[1].strip()
-    return settings
-
-
-def write_setting(settings_ws, key: str, value: str):
-    rows = settings_ws.get_all_values()
-    for idx, row in enumerate(rows[1:], start=2):
-        if len(row) >= 1 and row[0].strip() == key:
-            settings_ws.update_cell(idx, 2, str(value))
-            return
-    settings_ws.append_row([key, str(value)])
+def apps_script_post(payload: dict) -> dict:
+    if not APPS_SCRIPT_URL:
+        raise RuntimeError("APPS_SCRIPT_URL environment variable is missing.")
+    resp = requests.post(
+        APPS_SCRIPT_URL,
+        data=json.dumps(payload),
+        headers={"Content-Type": "text/plain;charset=utf-8"},
+        timeout=25,
+    )
+    resp.raise_for_status()
+    return resp.json()
 
 
 # ---------------------------------------------------------------------------
@@ -285,14 +228,10 @@ Raw Ingredients:
 # ---------------------------------------------------------------------------
 # Google Keep Client (Cached Delta Sync + Circuit Breaker)
 # ---------------------------------------------------------------------------
-def connect_keep(settings_ws, current_settings: dict):
-    """
-    Authenticates Google Keep using cached state when available.
-    Implements a strict circuit breaker so failed logins never trigger repeated retries.
-    """
-    auth_status = current_settings.get("Keep_Auth_Status", "OK").upper()
+def connect_keep(current_settings: dict):
+    auth_status = str(current_settings.get("Keep_Auth_Status", "OK")).upper()
 
-    # Circuit breaker: if previously marked EXPIRED, only retry on explicit manual dispatch
+    # Circuit breaker: skip Keep login attempts when marked EXPIRED unless manually dispatched
     if auth_status == "EXPIRED" and TRIGGER_SOURCE != "workflow_dispatch":
         print("[CIRCUIT BREAKER] Keep_Auth_Status is EXPIRED. Skipping Keep authentication.")
         return None
@@ -319,17 +258,26 @@ def connect_keep(settings_ws, current_settings: dict):
             state=cached_state,
             device_id=KEEP_DEVICE_ID,
         )
-        # If we recovered from an EXPIRED state via manual dispatch, clear the breaker
         if auth_status != "OK":
-            write_setting(settings_ws, "Keep_Auth_Status", "OK")
-            write_setting(settings_ws, "Keep_Auth_Updated_At", datetime.now(timezone.utc).isoformat())
+            apps_script_post({
+                "action": "update_settings",
+                "settings": {
+                    "Keep_Auth_Status": "OK",
+                    "Keep_Auth_Updated_At": datetime.now(timezone.utc).isoformat(),
+                },
+            })
         return keep
 
     except gkeepapi.exception.LoginException as exc:
         print(f"[ERROR] Google Keep authentication failed: {exc}")
         if auth_status != "EXPIRED":
-            write_setting(settings_ws, "Keep_Auth_Status", "EXPIRED")
-            write_setting(settings_ws, "Keep_Auth_Updated_At", datetime.now(timezone.utc).isoformat())
+            apps_script_post({
+                "action": "update_settings",
+                "settings": {
+                    "Keep_Auth_Status": "EXPIRED",
+                    "Keep_Auth_Updated_At": datetime.now(timezone.utc).isoformat(),
+                },
+            })
             send_discord_message(
                 "⚠️ **MealSync Google Keep Session Expired**\n"
                 f"Google rejected the Keep sync session (`{exc}`). "
@@ -374,7 +322,6 @@ def extract_urls_from_meal_ideas(keep: gkeepapi.Keep) -> tuple[list[str], object
         found = re.findall(r"https?://[^\s<>\"']+", note.text or "")
         urls.extend(found)
 
-    # Deduplicate preserving order
     seen = set()
     unique_urls = []
     for u in urls:
@@ -404,28 +351,25 @@ def clear_processed_urls_from_meal_ideas(note, processed_urls: set[str]):
 # ---------------------------------------------------------------------------
 def main():
     print(f"[START] MealSync pipeline started (trigger={TRIGGER_SOURCE})")
-    gc = get_gspread_client()
-    spreadsheet = gc.open_by_key(SPREADSHEET_ID)
-    recipes_ws, settings_ws = ensure_sheets_and_headers(spreadsheet)
-    current_settings = read_settings(settings_ws)
+    sheet_data = apps_script_get()
+    recipes = sheet_data.get("recipes", [])
+    current_settings = sheet_data.get("settings", {})
 
     gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 
-    # 1. Read existing Sheet records first (zero Keep dependency)
-    all_records = recipes_ws.get_all_records()
-    existing_urls = {str(r.get("URL", "")).strip(): idx + 2 for idx, r in enumerate(all_records) if r.get("URL")}
-    queued_rows = [
-        (idx + 2, r)
-        for idx, r in enumerate(all_records)
+    # 1. Inspect existing Sheet recipes first (zero Keep dependency)
+    existing_by_url = {
+        str(r.get("URL", "")).strip(): r
+        for r in recipes
+        if str(r.get("URL", "")).strip()
+    }
+    queued_recipes = [
+        r for r in recipes
         if str(r.get("Status", "")).strip().lower() == "queued"
     ]
 
-    # 2. Decide whether we even need to touch Google Keep right now
-    # Authenticate Keep if:
-    # - There are Queued rows to push to Shopping List, OR
-    # - Trigger is manual (workflow_dispatch) or repository_dispatch, OR
-    # - Scheduled check (we still check Meal Ideas unless circuit breaker is tripped)
-    keep = connect_keep(settings_ws, current_settings)
+    # 2. Authenticate Keep (guarded by circuit breaker) & pull Meal Ideas URLs
+    keep = connect_keep(current_settings)
     meal_ideas_note = None
     keep_urls = []
 
@@ -433,49 +377,60 @@ def main():
         keep_urls, meal_ideas_note = extract_urls_from_meal_ideas(keep)
         print(f"[KEEP] Found {len(keep_urls)} URL(s) in '{MEAL_IDEAS_TITLE}'.")
 
-    # 3. Add any brand-new URLs from Keep's Meal Ideas into the Sheet as Queued
-    now_iso = datetime.now(timezone.utc).isoformat()
+    # 3. Queue any brand-new URLs from Keep's Meal Ideas via Apps Script
     newly_added_from_keep = set()
-
     for url in keep_urls:
-        if url in existing_urls:
-            row_num = existing_urls[url]
-            recipes_ws.update_cell(row_num, 6, "Queued")
+        if url in existing_by_url:
+            rec = existing_by_url[url]
+            apps_script_post({
+                "action": "update_recipe",
+                "id": rec.get("ID"),
+                "updates": {"Status": "Queued"},
+            })
             newly_added_from_keep.add(url)
         else:
-            rec_id = "rec_" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:10]
-            new_row = [rec_id, "", url, "", "Dinner", "Queued", "[]", now_iso, "", 0, "", ""]
-            recipes_ws.append_row(new_row)
-            newly_added_from_keep.add(url)
+            res = apps_script_post({
+                "action": "add_url",
+                "url": url,
+            })
+            if res.get("ok"):
+                newly_added_from_keep.add(url)
 
-    # Refresh Sheet records after adding any Keep URLs
+    # Refresh Sheet state if new URLs were added from Keep
     if newly_added_from_keep:
-        all_records = recipes_ws.get_all_records()
-        queued_rows = [
-            (idx + 2, r)
-            for idx, r in enumerate(all_records)
+        sheet_data = apps_script_get()
+        recipes = sheet_data.get("recipes", [])
+        queued_recipes = [
+            r for r in recipes
             if str(r.get("Status", "")).strip().lower() == "queued"
         ]
 
-    if not queued_rows:
+    if not queued_recipes:
         print("[DONE] No queued recipes to process.")
         if keep:
             save_keep_state(keep)
         return
 
-    # 4. Scrape & parse any Queued rows missing Ingredients_JSON (Persisted to Sheet BEFORE Keep write!)
+    # 4. Scrape & parse any Queued recipes missing Ingredients_JSON (Persisted BEFORE Keep write!)
     combined_ingredients = []
     processed_titles = []
+    processed_recipe_ids = []
     processed_urls_for_keep_cleanup = set()
 
-    for row_num, rec in queued_rows:
+    for rec in queued_recipes:
+        rec_id = rec.get("ID")
         url = str(rec.get("URL", "")).strip()
         title = str(rec.get("Title", "")).strip()
-        raw_ing_json = str(rec.get("Ingredients_JSON", "")).strip()
+        raw_ing = rec.get("Ingredients_JSON", [])
 
-        try:
-            ingredients = json.loads(raw_ing_json) if raw_ing_json else []
-        except Exception:
+        if isinstance(raw_ing, str):
+            try:
+                ingredients = json.loads(raw_ing) if raw_ing.strip() else []
+            except Exception:
+                ingredients = []
+        elif isinstance(raw_ing, list):
+            ingredients = raw_ing
+        else:
             ingredients = []
 
         if url and not ingredients:
@@ -486,13 +441,20 @@ def main():
                 title = parsed["title"]
                 ingredients = parsed["ingredients"]
 
-                # Persist immediately to Google Sheet
-                recipes_ws.update_cell(row_num, 2, title)
+                updates = {
+                    "Title": title,
+                    "Ingredients_JSON": json.dumps(ingredients),
+                }
                 if parsed["image_url"] and not rec.get("Image_URL"):
-                    recipes_ws.update_cell(row_num, 4, parsed["image_url"])
+                    updates["Image_URL"] = parsed["image_url"]
                 if not rec.get("Category"):
-                    recipes_ws.update_cell(row_num, 5, parsed["category"])
-                recipes_ws.update_cell(row_num, 7, json.dumps(ingredients))
+                    updates["Category"] = parsed["category"]
+
+                apps_script_post({
+                    "action": "update_recipe",
+                    "id": rec_id,
+                    "updates": updates,
+                })
             except Exception as exc:
                 print(f"[ERROR] Failed scraping {url}: {exc}")
                 traceback.print_exc()
@@ -501,6 +463,7 @@ def main():
         if ingredients:
             combined_ingredients.extend(ingredients)
             processed_titles.append(title or url)
+            processed_recipe_ids.append(rec_id)
             if url in newly_added_from_keep:
                 processed_urls_for_keep_cleanup.add(url)
 
@@ -528,7 +491,6 @@ def main():
         print(f"[ERROR] '{SHOPPING_LIST_TITLE}' in Keep must be a checklist (List note).")
         return
 
-    # Idempotency check: skip items already present in unchecked Shopping List
     existing_unchecked = {
         re.sub(r"\s+", " ", (item.text or "").strip().lower())
         for item in shopping_note.unchecked
@@ -542,22 +504,26 @@ def main():
             existing_unchecked.add(norm)
             added_count += 1
 
-    # Check off processed URLs in Meal Ideas
     clear_processed_urls_from_meal_ideas(meal_ideas_note, processed_urls_for_keep_cleanup)
 
-    # Commit all Keep changes in a single sync call & persist cache
     keep.sync()
     save_keep_state(keep)
     print(f"[KEEP] Added {added_count} new item(s) to '{SHOPPING_LIST_TITLE}'.")
 
-    # 7. Mark Queued rows in Google Sheet as Ready & record Keep_Synced_At
+    # 7. Mark processed recipes as Ready & record Keep_Synced_At via Apps Script
     synced_ts = datetime.now(timezone.utc).isoformat()
-    for row_num, rec in queued_rows:
-        recipes_ws.update_cell(row_num, 6, "Ready")
-        recipes_ws.update_cell(row_num, 12, synced_ts)
+    for rec_id in processed_recipe_ids:
+        apps_script_post({
+            "action": "update_recipe",
+            "id": rec_id,
+            "updates": {
+                "Status": "Ready",
+                "Keep_Synced_At": synced_ts,
+            },
+        })
 
     # 8. Send Discord summary if enabled
-    notify_manual = current_settings.get("Notify_Manual_Sync", "true").lower() == "true"
+    notify_manual = str(current_settings.get("Notify_Manual_Sync", "true")).lower() == "true"
     if TRIGGER_SOURCE != "repository_dispatch" or notify_manual:
         recipe_bullets = "\n".join(f"• {t}" for t in processed_titles)
         send_discord_message(
