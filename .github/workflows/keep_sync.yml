@@ -5,6 +5,13 @@ on:
     # Runs every Sunday at 8:00 AM Central (14:00 UTC)
     - cron: '0 14 * * 0'
   workflow_dispatch:
+  repository_dispatch:
+       types: [sync_recipes]
+
+concurrency:
+     group: mealsync-pipeline
+     cancel-in-progress: false
+  
 
 jobs:
   sync:
@@ -36,4 +43,6 @@ jobs:
           APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          KEEP_DEVICE_ID: ${{ secrets.KEEP_DEVICE_ID }}
+          TRIGGER_SOURCE: ${{ github.event_name }}
         run: python sync_recipes.py
