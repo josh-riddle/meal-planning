@@ -1,691 +1,572 @@
 import os
 import re
 import json
+import time
 import hashlib
-from datetime import date
-from dataclasses import dataclass, asdict
-from typing import List, Dict, Optional, Tuple
+import traceback
+from datetime import datetime, timezone
+from urllib.parse import urlparse
 
 import requests
 from bs4 import BeautifulSoup
+import gspread
+from google.oauth2.service_account import Credentials
 import gkeepapi
 from google import genai
 from google.genai import types
 
-# ==============================================================================
-# Configuration & Constants
-# ==============================================================================
-KEEP_DEVICE_ID = "a4f89c2e71b305d9"  # Must match mint_token.py
-KEEP_STATE_FILE = ".keep_session_cache.json"
-MEAL_IDEAS_NOTE_TITLE = "Meal Ideas"
-SHOPPING_LIST_NOTE_TITLE = "Shopping List"
-PWA_URL = "https://josh-riddle.github.io/meal-planning/"
+# ---------------------------------------------------------------------------
+# Environment & Constants
+# ---------------------------------------------------------------------------
+GOOGLE_EMAIL = os.environ.get("GOOGLE_EMAIL", "").strip()
+GKEEP_MASTER_TOKEN = os.environ.get("GKEEP_MASTER_TOKEN", "").strip()
+KEEP_DEVICE_ID = os.environ.get("KEEP_DEVICE_ID", "a4f89c2e71b305d9").strip()
+SPREADSHEET_ID = os.environ.get("SPREADSHEET_ID", "").strip()
+GCP_SA_KEY = os.environ.get("GCP_SA_KEY", "").strip()
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+TRIGGER_SOURCE = os.environ.get("TRIGGER_SOURCE", "schedule").strip().lower()
+REPO_URL = "https://josh-riddle.github.io/meal-planning/"
 
-URL_REGEX = re.compile(r"https?://[^\s<>\"'\)\]]+")
-
-ALLOWED_CATEGORIES = [
-    "Chicken",
-    "Beef",
-    "Pork",
-    "Seafood",
-    "Vegetarian",
-    "Pasta",
-    "Soup & Stew",
-    "Mexican",
-    "Asian",
-    "Breakfast",
-    "Sides & Salads",
-    "Dessert",
-]
+KEEP_STATE_PATH = ".keep_state_cache.json"
+MEAL_IDEAS_TITLE = "Meal Ideas"
+SHOPPING_LIST_TITLE = "Shopping List"
 
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/124.0.0.0 Safari/537.36"
+        "Chrome/131.0.0.0 Safari/537.36"
     ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
 }
 
 
-@dataclass
-class ParsedRecipe:
-    Recipe_ID: str
-    Title: str
-    URL: str
-    Image_URL: str
-    Prep_Time: str
-    Ingredients_JSON: List[str]
-    Instructions_JSON: List[str]
-    Status: str = "Planned"
-    Last_Planned_Date: str = ""
-    Categories: str = ""
-
-
-def make_recipe_id(url: str) -> str:
-    clean = url.strip().lower()
-    return hashlib.sha256(clean.encode("utf-8")).hexdigest()[:12]
-
-
-def infer_categories_from_text(title: str, ingredients: List[str]) -> str:
-    haystack = f"{title} {' '.join(ingredients)}".lower()
-    tags: List[str] = []
-    rules = [
-        ("Chicken", r"\b(chicken|turkey)\b"),
-        ("Beef", r"\b(beef|steak|sirloin|brisket|meatball)\b"),
-        ("Pork", r"\b(pork|bacon|sausage|ham|carnitas)\b"),
-        ("Seafood", r"\b(salmon|shrimp|fish|tuna|tilapia|cod|crab)\b"),
-        ("Pasta", r"\b(pasta|spaghetti|penne|lasagna|noodle|macaroni|fettuccine|orzo)\b"),
-        ("Soup & Stew", r"\b(soup|stew|chili|chowder|broth)\b"),
-        ("Mexican", r"\b(taco|enchilada|fajita|burrito|quesadilla|salsa|tortilla)\b"),
-        ("Asian", r"\b(mongolian|teriyaki|soy sauce|ginger|stir fry|stir-fry|ramen|curry|sesame)\b"),
-        ("Breakfast", r"\b(pancake|waffle|omelet|oatmeal|french toast|breakfast)\b"),
-        ("Sides & Salads", r"\b(salad|slaw|roasted veggies|side dish)\b"),
-        ("Dessert", r"\b(cookie|brownie|cake|pie|cobbler|dessert)\b"),
-    ]
-    for label, pattern in rules:
-        if re.search(pattern, haystack):
-            tags.append(label)
-    if not tags and haystack.strip():
-        tags.append("Vegetarian")
-    return ", ".join(tags[:3])
-
-
-# ==============================================================================
-# 1. Google Keep Helpers (With Session State Caching & Expiry Alert)
-# ==============================================================================
-def send_discord_token_expired(webhook_url: str, err_msg: str) -> None:
-    if not webhook_url:
+# ---------------------------------------------------------------------------
+# Discord Helpers
+# ---------------------------------------------------------------------------
+def send_discord_message(content: str):
+    if not DISCORD_WEBHOOK_URL:
         return
-    embed = {
-        "title": "⚠️ MealSync Google Keep Session Expired",
-        "url": PWA_URL,
-        "description": (
-            f"Google signed out the Keep sync session (`{err_msg}`).\n\n"
-            f"Open **[MealSync]({PWA_URL}) → ⚙️ Settings → Reconnect Keep** for a 1-tap refresh!"
-        ),
-        "color": 15158332,  # Red
-    }
     try:
-        requests.post(webhook_url, json={"embeds": [embed]}, timeout=15)
+        requests.post(
+            DISCORD_WEBHOOK_URL,
+            json={"content": content},
+            timeout=10,
+        )
     except Exception as exc:
-        print(f"[Discord] Failed to send expiry alert: {exc}")
+        print(f"[WARN] Discord webhook failed: {exc}")
 
 
-def login_keep(discord_webhook_url: str) -> gkeepapi.Keep:
-    email = os.environ["GOOGLE_EMAIL"].strip()
-    master_token = os.environ["GKEEP_MASTER_TOKEN"].strip()
+# ---------------------------------------------------------------------------
+# Google Sheets Client & Settings Helpers
+# ---------------------------------------------------------------------------
+def get_gspread_client():
+    creds_info = json.loads(GCP_SA_KEY)
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive",
+    ]
+    creds = Credentials.from_service_account_info(creds_info, scopes=scopes)
+    return gspread.authorize(creds)
 
-    keep = gkeepapi.Keep()
-    resumed = False
 
-    # 1. Try resuming cached Keep session first to avoid triggering OAuth sign-in logs
-    if os.path.exists(KEEP_STATE_FILE):
-        try:
-            with open(KEEP_STATE_FILE, "r", encoding="utf-8") as f:
-                cached_state = json.load(f)
-            keep.resume(email, master_token, state=cached_state, device_id=KEEP_DEVICE_ID)
-            keep.sync()
-            resumed = True
-            print("Resumed cached Google Keep session cleanly.")
-        except Exception as exc:
-            print(f"[Keep Cache] Cached session resume failed ({exc}); falling back to authenticate...")
-            keep = gkeepapi.Keep()
-
-    # 2. Fall back to master token authentication if no valid cache exists
-    if not resumed:
-        try:
-            keep.authenticate(email, master_token, device_id=KEEP_DEVICE_ID)
-            keep.sync()
-            print("Authenticated Google Keep with master token.")
-        except Exception as exc:
-            send_discord_token_expired(discord_webhook_url, str(exc))
-            raise
-
-    # 3. Save updated session state for GitHub Actions cache
+def ensure_sheets_and_headers(spreadsheet):
+    # 1. Recipes sheet
     try:
-        with open(KEEP_STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(keep.dump(), f)
-    except Exception as exc:
-        print(f"[Keep Cache] Could not write session cache: {exc}")
+        recipes_ws = spreadsheet.worksheet("Recipes")
+    except gspread.WorksheetNotFound:
+        recipes_ws = spreadsheet.add_worksheet(title="Recipes", rows=500, cols=15)
 
-    return keep
+    expected_headers = [
+        "ID",
+        "Title",
+        "URL",
+        "Image_URL",
+        "Category",
+        "Status",
+        "Ingredients_JSON",
+        "Added_At",
+        "Last_Cooked",
+        "Cook_Count",
+        "Notes",
+        "Keep_Synced_At",
+    ]
+    existing_headers = recipes_ws.row_values(1)
+    if not existing_headers:
+        recipes_ws.append_row(expected_headers)
+    else:
+        for idx, col_name in enumerate(expected_headers, start=1):
+            if idx > len(existing_headers) or existing_headers[idx - 1] != col_name:
+                recipes_ws.update_cell(1, idx, col_name)
+
+    # 2. Settings sheet
+    try:
+        settings_ws = spreadsheet.worksheet("Settings")
+    except gspread.WorksheetNotFound:
+        settings_ws = spreadsheet.add_worksheet(title="Settings", rows=50, cols=5)
+        settings_ws.append_row(["Key", "Value"])
+
+    return recipes_ws, settings_ws
 
 
-def find_or_create_list(keep: gkeepapi.Keep, title: str) -> gkeepapi.node.List:
-    for note in keep.all():
-        if not note.trashed and note.title.strip().lower() == title.strip().lower():
-            if isinstance(note, gkeepapi.node.List):
-                return note
-    return keep.createList(title, [])
+def read_settings(settings_ws) -> dict:
+    rows = settings_ws.get_all_values()
+    settings = {}
+    for row in rows[1:]:
+        if len(row) >= 2 and row[0].strip():
+            settings[row[0].strip()] = row[1].strip()
+    return settings
 
 
-def get_unchecked_meal_idea_links(
-    meal_ideas_list: gkeepapi.node.List,
-) -> List[Tuple[str, gkeepapi.node.ListItem]]:
-    results = []
-    for item in meal_ideas_list.items:
-        if item.checked:
+def write_setting(settings_ws, key: str, value: str):
+    rows = settings_ws.get_all_values()
+    for idx, row in enumerate(rows[1:], start=2):
+        if len(row) >= 1 and row[0].strip() == key:
+            settings_ws.update_cell(idx, 2, str(value))
+            return
+    settings_ws.append_row([key, str(value)])
+
+
+# ---------------------------------------------------------------------------
+# Recipe Scraping & Gemini Parsing
+# ---------------------------------------------------------------------------
+def extract_json_ld_recipe(soup: BeautifulSoup) -> dict:
+    for script in soup.find_all("script", type="application/ld+json"):
+        raw = script.string or script.get_text()
+        if not raw:
             continue
-        match = URL_REGEX.search(item.text or "")
-        if match:
-            results.append((match.group(0), item))
-    return results
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+
+        candidates = []
+        if isinstance(data, dict):
+            if "@graph" in data and isinstance(data["@graph"], list):
+                candidates.extend(data["@graph"])
+            else:
+                candidates.append(data)
+        elif isinstance(data, list):
+            candidates.extend(data)
+
+        for item in candidates:
+            if not isinstance(item, dict):
+                continue
+            item_type = item.get("@type", "")
+            types_list = item_type if isinstance(item_type, list) else [item_type]
+            if any(str(t).lower() == "recipe" for t in types_list):
+                image_val = item.get("image", "")
+                if isinstance(image_val, list) and image_val:
+                    image_val = image_val[0]
+                if isinstance(image_val, dict):
+                    image_val = image_val.get("url", "")
+                return {
+                    "title": str(item.get("name", "")).strip(),
+                    "image_url": str(image_val).strip(),
+                    "ingredients": [
+                        str(i).strip()
+                        for i in item.get("recipeIngredient", [])
+                        if str(i).strip()
+                    ],
+                }
+    return {}
 
 
-# ==============================================================================
-# 2. Recipe Scraping (Schema.org JSON-LD -> Jina Reader + Gemini Fallback)
-# ==============================================================================
-def _parse_iso_duration(iso_str: Optional[str]) -> str:
-    if not iso_str or not isinstance(iso_str, str):
-        return ""
-    match = re.match(r"PT(?:(\d+)H)?(?:(\d+)M)?", iso_str.strip())
-    if not match:
-        return iso_str
-    hours, mins = match.groups()
-    parts = []
-    if hours:
-        parts.append(f"{hours} hr")
-    if mins:
-        parts.append(f"{mins} min")
-    return " ".join(parts)
-
-
-def _extract_image_url(image_field) -> str:
-    if isinstance(image_field, str):
-        return image_field
-    if isinstance(image_field, list) and image_field:
-        first = image_field[0]
-        if isinstance(first, str):
-            return first
-        if isinstance(first, dict):
-            return first.get("url", "")
-    if isinstance(image_field, dict):
-        return image_field.get("url", "")
-    return ""
-
-
-def _extract_instructions(inst_field) -> List[str]:
-    steps: List[str] = []
-    if isinstance(inst_field, str):
-        return [s.strip() for s in inst_field.split("\n") if s.strip()]
-    if isinstance(inst_field, list):
-        for entry in inst_field:
-            if isinstance(entry, str) and entry.strip():
-                steps.append(entry.strip())
-            elif isinstance(entry, dict):
-                if entry.get("@type") == "HowToSection" and "itemListElement" in entry:
-                    steps.extend(_extract_instructions(entry["itemListElement"]))
-                else:
-                    txt = entry.get("text") or entry.get("name") or ""
-                    if txt.strip():
-                        steps.append(BeautifulSoup(txt, "html.parser").get_text(" ", strip=True))
-    return steps
-
-
-def _find_recipe_schema(data) -> Optional[dict]:
-    if isinstance(data, dict):
-        schema_type = data.get("@type", "")
-        if isinstance(schema_type, list) and "Recipe" in schema_type:
-            return data
-        if schema_type == "Recipe":
-            return data
-        if "@graph" in data and isinstance(data["@graph"], list):
-            for node in data["@graph"]:
-                found = _find_recipe_schema(node)
-                if found:
-                    return found
-    elif isinstance(data, list):
-        for item in data:
-            found = _find_recipe_schema(item)
-            if found:
-                return found
-    return None
-
-
-def scrape_recipe_via_jina_and_gemini(url: str, gemini_client: genai.Client) -> Optional[ParsedRecipe]:
-    jina_url = f"https://r.jina.ai/{url}"
-    try:
-        resp = requests.get(jina_url, headers={"Accept": "text/plain"}, timeout=25)
-        resp.raise_for_status()
-        markdown_text = resp.text[:35000]
-    except Exception as exc:
-        print(f"[Jina Fallback] Failed to fetch {url}: {exc}")
-        return None
-
-    schema = types.Schema(
-        type=types.Type.OBJECT,
-        properties={
-            "title": types.Schema(type=types.Type.STRING),
-            "image_url": types.Schema(type=types.Type.STRING),
-            "prep_time": types.Schema(type=types.Type.STRING),
-            "ingredients": types.Schema(
-                type=types.Type.ARRAY,
-                items=types.Schema(type=types.Type.STRING),
-            ),
-            "instructions": types.Schema(
-                type=types.Type.ARRAY,
-                items=types.Schema(type=types.Type.STRING),
-            ),
-            "categories": types.Schema(
-                type=types.Type.ARRAY,
-                items=types.Schema(type=types.Type.STRING),
-            ),
-        },
-        required=["title", "image_url", "prep_time", "ingredients", "instructions", "categories"],
-    )
-
-    prompt = f"""Extract the recipe details from the webpage markdown below.
-Pick 1 to 3 relevant categories ONLY from: {', '.join(ALLOWED_CATEGORIES)}.
-
-URL: {url}
-Webpage Markdown:
-{markdown_text}
-"""
-
-    try:
-        ai_resp = gemini_client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=schema,
-                temperature=0.1,
-            ),
-        )
-        extracted = json.loads(ai_resp.text)
-        ingredients = [str(i).strip() for i in extracted.get("ingredients", []) if str(i).strip()]
-        if not ingredients:
-            return None
-
-        title = extracted.get("title") or url
-        raw_cats = [c for c in extracted.get("categories", []) if c in ALLOWED_CATEGORIES]
-        cats_str = ", ".join(raw_cats[:3]) if raw_cats else infer_categories_from_text(title, ingredients)
-
-        return ParsedRecipe(
-            Recipe_ID=make_recipe_id(url),
-            Title=title,
-            URL=url,
-            Image_URL=extracted.get("image_url") or "",
-            Prep_Time=extracted.get("prep_time") or "",
-            Ingredients_JSON=ingredients,
-            Instructions_JSON=[str(s).strip() for s in extracted.get("instructions", []) if str(s).strip()],
-            Status="Planned",
-            Last_Planned_Date=date.today().isoformat(),
-            Categories=cats_str,
-        )
-    except Exception as exc:
-        print(f"[Jina + Gemini] Extraction error for {url}: {exc}")
-        return None
-
-
-def scrape_recipe(url: str, gemini_client: genai.Client) -> Optional[ParsedRecipe]:
-    try:
-        resp = requests.get(url, headers=HEADERS, timeout=20)
-        resp.raise_for_status()
-    except Exception as exc:
-        print(f"[Scraper] Direct fetch failed for {url} ({exc}). Trying Jina Reader fallback...")
-        return scrape_recipe_via_jina_and_gemini(url, gemini_client)
-
+def scrape_recipe_page(url: str) -> dict:
+    resp = requests.get(url, headers=HEADERS, timeout=20)
+    resp.raise_for_status()
     soup = BeautifulSoup(resp.text, "html.parser")
 
-    for script in soup.find_all("script", type="application/ld+json"):
-        if not script.string:
-            continue
-        try:
-            parsed_json = json.loads(script.string)
-            recipe_node = _find_recipe_schema(parsed_json)
-            if recipe_node:
-                title = BeautifulSoup(
-                    str(recipe_node.get("name", "Untitled Recipe")), "html.parser"
-                ).get_text(strip=True)
-                raw_ingredients = recipe_node.get("recipeIngredient") or []
-                ingredients = [
-                    BeautifulSoup(str(i), "html.parser").get_text(" ", strip=True)
-                    for i in raw_ingredients
-                    if str(i).strip()
-                ]
-                instructions = _extract_instructions(recipe_node.get("recipeInstructions"))
-                prep_time = _parse_iso_duration(
-                    recipe_node.get("totalTime") or recipe_node.get("prepTime")
-                )
-                image_url = _extract_image_url(recipe_node.get("image"))
+    ld_data = extract_json_ld_recipe(soup)
+    title = ld_data.get("title") or ""
+    image_url = ld_data.get("image_url") or ""
+    raw_ingredients = ld_data.get("ingredients") or []
 
-                if ingredients:
-                    return ParsedRecipe(
-                        Recipe_ID=make_recipe_id(url),
-                        Title=title,
-                        URL=url,
-                        Image_URL=image_url,
-                        Prep_Time=prep_time,
-                        Ingredients_JSON=ingredients,
-                        Instructions_JSON=instructions,
-                        Status="Planned",
-                        Last_Planned_Date=date.today().isoformat(),
-                        Categories=infer_categories_from_text(title, ingredients),
-                    )
-        except (json.JSONDecodeError, TypeError):
-            continue
+    if not title:
+        og_title = soup.find("meta", property="og:title")
+        if og_title and og_title.get("content"):
+            title = og_title["content"].strip()
+        elif soup.title and soup.title.string:
+            title = soup.title.string.strip()
+        else:
+            title = urlparse(url).netloc
 
-    print(f"[Scraper] No JSON-LD found on {url}. Trying Jina Reader fallback...")
-    return scrape_recipe_via_jina_and_gemini(url, gemini_client)
+    if not image_url:
+        og_img = soup.find("meta", property="og:image")
+        if og_img and og_img.get("content"):
+            image_url = og_img["content"].strip()
+
+    page_text_excerpt = ""
+    if not raw_ingredients:
+        for tag in soup(["script", "style", "nav", "footer", "header"]):
+            tag.decompose()
+        lines = [line.strip() for line in soup.get_text("\n").splitlines() if line.strip()]
+        page_text_excerpt = "\n".join(lines[:250])
+
+    return {
+        "title": title,
+        "image_url": image_url,
+        "raw_ingredients": raw_ingredients,
+        "page_text_excerpt": page_text_excerpt,
+    }
 
 
-# ==============================================================================
-# 3. Gemini True Quantity Merging & Wooded Acres H-E-B Aisle Sorting
-# ==============================================================================
-def merge_and_sort_grocery_list(
-    gemini_client: genai.Client,
-    new_ingredients: List[str],
-    existing_keep_items: List[Tuple[str, str]],
-) -> Dict:
-    if not new_ingredients and not existing_keep_items:
-        return {"updates": [], "new_items": [], "sorted_all_items": []}
+def gemini_parse_single_recipe(client: genai.Client, url: str, scraped: dict) -> dict:
+    prompt = f"""
+Extract clean recipe metadata and structured ingredients from the scraped data below.
+Return ONLY valid JSON matching this schema:
+{{
+  "title": "Clean recipe title",
+  "category": "One of: Dinner, Lunch, Breakfast, Side, Dessert, Snack, Drink",
+  "ingredients": ["1 lb chicken breast", "2 cloves garlic, minced"]
+}}
 
-    schema = types.Schema(
-        type=types.Type.OBJECT,
-        properties={
-            "updates": types.Schema(
-                type=types.Type.ARRAY,
-                items=types.Schema(
-                    type=types.Type.OBJECT,
-                    properties={
-                        "item_id": types.Schema(type=types.Type.STRING),
-                        "updated_text": types.Schema(type=types.Type.STRING),
-                    },
-                    required=["item_id", "updated_text"],
-                ),
-            ),
-            "new_items": types.Schema(
-                type=types.Type.ARRAY,
-                items=types.Schema(type=types.Type.STRING),
-            ),
-            "sorted_all_items": types.Schema(
-                type=types.Type.ARRAY,
-                items=types.Schema(type=types.Type.STRING),
-            ),
-        },
-        required=["updates", "new_items", "sorted_all_items"],
-    )
-
-    existing_formatted = [
-        {"item_id": item_id, "text": text} for item_id, text in existing_keep_items
-    ]
-
-    prompt = f"""You are a smart kitchen and grocery assistant shopping at the Wooded Acres H-E-B in Waco, TX (1821 S Valley Mills Dr).
-
-Tasks:
-1. Combine and sum identical/overlapping ingredients from the New Recipe Ingredients list (e.g., "1/2 cup diced onion" + "1/4 cup chopped onion" -> "1 whole yellow onion").
-2. TRUE QUANTITY MERGING WITH EXISTING LIST:
-   - Compare against the Existing Unchecked Keep Items below.
-   - If an ingredient is already on the Keep list with a quantity (e.g. Keep has "1 lb ground beef" and recipes need "1.5 lbs ground beef"), add an entry to `updates` with that `item_id` and `updated_text` = "2.5 lbs ground beef".
-   - If an ingredient is already on the Keep list WITHOUT a quantity (e.g. Keep has "Chicken breasts" and a recipe needs "4 chicken breasts"), update it to "4 chicken breasts".
-   - If an ingredient is a pantry staple without units (e.g. "Salt", "Black pepper", "Olive oil") that is already on the Keep list, do NOT duplicate it and do NOT add to `new_items`.
-   - Any ingredient not already on the Keep list goes into `new_items` in clean, concise title-case format (e.g., "2 lbs boneless skinless chicken breasts").
-3. WOODED ACRES H-E-B AISLE ORDER (`sorted_all_items`):
-   - Output EVERY final item (all untouched existing Keep items + all `updated_text` items + all `new_items`) sorted in the exact order a shopper walks the Wooded Acres H-E-B from entrance to checkout:
-     1) Fresh Produce & Floral (front-right entrance)
-     2) Bakery, Tortillas & Deli (right perimeter)
-     3) Fresh Meat Market & Seafood (back-right / rear wall)
-     4) Center Aisles: Pasta, Rice, Grains, Canned Goods, Broth & Beans
-     5) Center Aisles: Condiments, Sauces, Oils, Spices & Baking
-     6) Snacks, Chips, Cereal, Coffee & Beverages
-     7) Dairy, Eggs, Shredded Cheese, Butter & Refrigerated (left perimeter)
-     8) Frozen Foods (far-left freezer aisles before checkout)
-     9) Non-food / Household / Other
-
-Existing Unchecked Keep Items:
-{json.dumps(existing_formatted, indent=2)}
-
-New Recipe Ingredients to Add:
-{json.dumps(new_ingredients, indent=2)}
+URL: {url}
+Scraped Title: {scraped['title']}
+Structured Ingredients Found: {json.dumps(scraped['raw_ingredients'])}
+Fallback Page Text:
+{scraped['page_text_excerpt'][:6000]}
 """
-
-    response = gemini_client.models.generate_content(
+    response = client.models.generate_content(
         model="gemini-2.5-flash",
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
-            response_schema=schema,
             temperature=0.1,
         ),
     )
-
-    return json.loads(response.text)
-
-
-# ==============================================================================
-# 4. Apps Script / Google Sheets & Discord Helpers
-# ==============================================================================
-def fetch_queued_and_settings(apps_script_url: str) -> Tuple[List[dict], dict]:
-    resp = requests.get(
-        apps_script_url,
-        params={"action": "list", "status": "Queued"},
-        timeout=20,
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    if not data.get("ok"):
-        raise RuntimeError(f"Apps Script GET error: {data.get('error')}")
-    return data.get("recipes", []), data.get("settings", {})
-
-
-def upsert_recipes_to_sheet(apps_script_url: str, recipes_payload: List[dict]) -> None:
-    if not recipes_payload:
-        return
-    resp = requests.post(
-        apps_script_url,
-        json={"action": "upsert_recipes", "recipes": recipes_payload},
-        timeout=25,
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    if not data.get("ok"):
-        raise RuntimeError(f"Apps Script POST error: {data.get('error')}")
-
-
-def send_discord_sync_summary(
-    webhook_url: str,
-    synced_titles: List[str],
-    added_count: int,
-    updated_count: int,
-    is_scheduled: bool,
-) -> None:
-    if not webhook_url:
-        return
-
-    heading = (
-        "🛒 Weekly Sunday Grocery Sync Complete!"
-        if is_scheduled
-        else "🛒 MealSync Batch Added to Shopping List!"
-    )
-
-    meals_text = (
-        "\n".join(f"• **{t}**" for t in synced_titles)
-        if synced_titles
-        else "• No new meals queued (existing list sorted for Wooded Acres H-E-B)"
-    )
-
-    embed = {
-        "title": heading,
-        "url": PWA_URL,
-        "color": 16098851,
-        "fields": [
-            {"name": "Meals Moved On Deck", "value": meals_text, "inline": False},
-            {
-                "name": "Wooded Acres H-E-B Shopping List",
-                "value": f"**{added_count}** new item(s) added • **{updated_count}** quantity total(s) updated",
-                "inline": False,
-            },
-        ],
-        "footer": {"text": "MealSync • Open app for Cooking Mode"},
+    parsed = json.loads(response.text)
+    return {
+        "title": parsed.get("title") or scraped["title"],
+        "category": parsed.get("category") or "Dinner",
+        "ingredients": [str(x).strip() for x in parsed.get("ingredients", []) if str(x).strip()],
+        "image_url": scraped["image_url"],
     }
 
+
+def gemini_consolidate_shopping_list(client: genai.Client, all_ingredients: list[str]) -> list[str]:
+    if not all_ingredients:
+        return []
+
+    prompt = f"""
+You are a smart grocery assistant preparing a shopping list for the Wooded Acres H-E-B store in Waco, TX.
+
+Tasks:
+1. Combine duplicate or compatible ingredients and sum their quantities accurately (e.g., "1 lb ground beef" + "1.5 lbs ground beef" -> "2.5 lbs ground beef").
+2. Keep prep notes concise and practical (e.g., "2 cloves garlic" instead of overly verbose instructions).
+3. Exclude plain tap water unless specifically bottled/sparkling.
+4. Sort the final list in logical Wooded Acres H-E-B store walking order:
+   - Produce & Fresh Herbs
+   - Bakery & Tortillas
+   - Deli & Prepared Foods
+   - Meat & Seafood
+   - Center Aisles (Pasta, Grains, Canned Goods, Sauces, Spices, Baking, Condiments)
+   - Frozen Foods
+   - Dairy, Eggs & Refrigerated
+
+Return ONLY a JSON array of strings, one clean grocery item per string.
+
+Raw Ingredients:
+{json.dumps(all_ingredients, indent=2)}
+"""
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            temperature=0.15,
+        ),
+    )
+    items = json.loads(response.text)
+    return [str(i).strip() for i in items if str(i).strip()]
+
+
+# ---------------------------------------------------------------------------
+# Google Keep Client (Cached Delta Sync + Circuit Breaker)
+# ---------------------------------------------------------------------------
+def connect_keep(settings_ws, current_settings: dict):
+    """
+    Authenticates Google Keep using cached state when available.
+    Implements a strict circuit breaker so failed logins never trigger repeated retries.
+    """
+    auth_status = current_settings.get("Keep_Auth_Status", "OK").upper()
+
+    # Circuit breaker: if previously marked EXPIRED, only retry on explicit manual dispatch
+    if auth_status == "EXPIRED" and TRIGGER_SOURCE != "workflow_dispatch":
+        print("[CIRCUIT BREAKER] Keep_Auth_Status is EXPIRED. Skipping Keep authentication.")
+        return None
+
+    if not GOOGLE_EMAIL or not GKEEP_MASTER_TOKEN:
+        print("[WARN] Missing GOOGLE_EMAIL or GKEEP_MASTER_TOKEN; skipping Keep.")
+        return None
+
+    keep = gkeepapi.Keep()
+    cached_state = None
+    if os.path.exists(KEEP_STATE_PATH):
+        try:
+            with open(KEEP_STATE_PATH, "r", encoding="utf-8") as f:
+                cached_state = json.load(f)
+            print("[KEEP] Loaded cached Keep state for incremental delta sync.")
+        except Exception as exc:
+            print(f"[WARN] Could not read cached Keep state: {exc}")
+            cached_state = None
+
     try:
-        resp = requests.post(webhook_url, json={"embeds": [embed]}, timeout=15)
-        resp.raise_for_status()
-        print("Sent Discord sync summary.")
+        keep.authenticate(
+            GOOGLE_EMAIL,
+            GKEEP_MASTER_TOKEN,
+            state=cached_state,
+            device_id=KEEP_DEVICE_ID,
+        )
+        # If we recovered from an EXPIRED state via manual dispatch, clear the breaker
+        if auth_status != "OK":
+            write_setting(settings_ws, "Keep_Auth_Status", "OK")
+            write_setting(settings_ws, "Keep_Auth_Updated_At", datetime.now(timezone.utc).isoformat())
+        return keep
+
+    except gkeepapi.exception.LoginException as exc:
+        print(f"[ERROR] Google Keep authentication failed: {exc}")
+        if auth_status != "EXPIRED":
+            write_setting(settings_ws, "Keep_Auth_Status", "EXPIRED")
+            write_setting(settings_ws, "Keep_Auth_Updated_At", datetime.now(timezone.utc).isoformat())
+            send_discord_message(
+                "⚠️ **MealSync Google Keep Session Expired**\n"
+                f"Google rejected the Keep sync session (`{exc}`). "
+                "Automatic Keep login attempts are now paused so the account stays safe.\n\n"
+                "**To restore Keep sync:**\n"
+                "1. Mint a fresh `aas_et` token locally on your home PC.\n"
+                "2. Update `GKEEP_MASTER_TOKEN` in GitHub Secrets.\n"
+                "3. Run **MealSync Keep & Sheet Sync** manually in GitHub Actions."
+            )
+        return None
+
+
+def save_keep_state(keep: gkeepapi.Keep):
+    try:
+        state = keep.dump()
+        with open(KEEP_STATE_PATH, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        print("[KEEP] Saved incremental Keep state cache.")
     except Exception as exc:
-        print(f"[Discord] Failed to send summary: {exc}")
+        print(f"[WARN] Failed to save Keep state cache: {exc}")
 
 
-# ==============================================================================
-# 5. Main Orchestration Pipeline
-# ==============================================================================
-def main():
-    apps_script_url = os.environ["APPS_SCRIPT_URL"].strip()
-    gemini_api_key = os.environ["GEMINI_API_KEY"].strip()
-    discord_webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
-    event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
-    is_scheduled = event_name == "schedule"
+def find_note_by_title(keep: gkeepapi.Keep, title: str):
+    for note in keep.all():
+        if not note.trashed and not note.archived and (note.title or "").strip().lower() == title.lower():
+            return note
+    return None
 
-    # A. Check Google Sheet FIRST (avoids unnecessary Google Keep calls on empty manual triggers)
-    queued_sheet_rows, settings = fetch_queued_and_settings(apps_script_url)
-    print(f"Found {len(queued_sheet_rows)} 'Queued' recipe(s) in Google Sheet.")
 
-    if not is_scheduled and not queued_sheet_rows:
-        print("Manual trigger with 0 queued recipes in Sheet — skipping Google Keep connection.")
+def extract_urls_from_meal_ideas(keep: gkeepapi.Keep) -> tuple[list[str], object]:
+    note = find_note_by_title(keep, MEAL_IDEAS_TITLE)
+    if not note:
+        print(f"[KEEP] '{MEAL_IDEAS_TITLE}' note not found.")
+        return [], None
+
+    urls = []
+    if isinstance(note, gkeepapi.node.List):
+        for item in note.unchecked:
+            found = re.findall(r"https?://[^\s<>\"']+", item.text or "")
+            urls.extend(found)
+    else:
+        found = re.findall(r"https?://[^\s<>\"']+", note.text or "")
+        urls.extend(found)
+
+    # Deduplicate preserving order
+    seen = set()
+    unique_urls = []
+    for u in urls:
+        clean_u = u.rstrip(".,);]")
+        if clean_u not in seen:
+            seen.add(clean_u)
+            unique_urls.append(clean_u)
+
+    return unique_urls, note
+
+
+def clear_processed_urls_from_meal_ideas(note, processed_urls: set[str]):
+    if not note or not processed_urls:
         return
+    if isinstance(note, gkeepapi.node.List):
+        for item in note.unchecked:
+            if any(u in (item.text or "") for u in processed_urls):
+                item.checked = True
+    else:
+        lines = (note.text or "").splitlines()
+        remaining = [line for line in lines if not any(u in line for u in processed_urls)]
+        note.text = "\n".join(remaining).strip()
 
-    gemini_client = genai.Client(api_key=gemini_api_key)
-    keep = login_keep(discord_webhook_url)
 
-    meal_ideas_list = find_or_create_list(keep, MEAL_IDEAS_NOTE_TITLE)
-    shopping_list = find_or_create_list(keep, SHOPPING_LIST_NOTE_TITLE)
+# ---------------------------------------------------------------------------
+# Main Pipeline
+# ---------------------------------------------------------------------------
+def main():
+    print(f"[START] MealSync pipeline started (trigger={TRIGGER_SOURCE})")
+    gc = get_gspread_client()
+    spreadsheet = gc.open_by_key(SPREADSHEET_ID)
+    recipes_ws, settings_ws = ensure_sheets_and_headers(spreadsheet)
+    current_settings = read_settings(settings_ws)
 
-    # B. Gather new URLs from Google Keep "Meal Ideas"
-    keep_links = get_unchecked_meal_idea_links(meal_ideas_list)
-    print(f"Found {len(keep_links)} unchecked link(s) in Keep '{MEAL_IDEAS_NOTE_TITLE}'.")
+    gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 
-    all_new_ingredients: List[str] = []
-    sheet_upserts: List[dict] = []
-    processed_keep_items: List[gkeepapi.node.ListItem] = []
-
-    for url, keep_item in keep_links:
-        print(f"Scraping Keep recipe: {url}")
-        parsed = scrape_recipe(url, gemini_client)
-        if parsed:
-            all_new_ingredients.extend(parsed.Ingredients_JSON)
-            sheet_upserts.append(asdict(parsed))
-        else:
-            fallback = ParsedRecipe(
-                Recipe_ID=make_recipe_id(url),
-                Title=url,
-                URL=url,
-                Image_URL="",
-                Prep_Time="",
-                Ingredients_JSON=[],
-                Instructions_JSON=[],
-                Status="Planned",
-                Last_Planned_Date=date.today().isoformat(),
-                Categories="",
-            )
-            sheet_upserts.append(asdict(fallback))
-        processed_keep_items.append(keep_item)
-
-    for row in queued_sheet_rows:
-        ingredients = row.get("Ingredients_JSON") or []
-        url = (row.get("URL") or "").strip()
-
-        if not ingredients and url:
-            print(f"Scraping newly queued PWA URL: {url}")
-            parsed = scrape_recipe(url, gemini_client)
-            if parsed:
-                parsed.Recipe_ID = str(row.get("Recipe_ID") or parsed.Recipe_ID)
-                parsed.Is_Favorite = bool(row.get("Is_Favorite", False))
-                all_new_ingredients.extend(parsed.Ingredients_JSON)
-                sheet_upserts.append(asdict(parsed))
-                continue
-
-        all_new_ingredients.extend(ingredients)
-        updated_row = dict(row)
-        updated_row["Status"] = "Planned"
-        updated_row["Last_Planned_Date"] = date.today().isoformat()
-        if not updated_row.get("Categories"):
-            updated_row["Categories"] = infer_categories_from_text(
-                updated_row.get("Title", ""), ingredients
-            )
-        updated_row.pop("_rowIndex", None)
-        sheet_upserts.append(updated_row)
-
-    # C. Merge quantities with existing Keep items & sort by Wooded Acres H-E-B layout
-    existing_unchecked_items = [
-        (item.id, item.text.strip())
-        for item in shopping_list.items
-        if not item.checked and item.text.strip()
+    # 1. Read existing Sheet records first (zero Keep dependency)
+    all_records = recipes_ws.get_all_records()
+    existing_urls = {str(r.get("URL", "")).strip(): idx + 2 for idx, r in enumerate(all_records) if r.get("URL")}
+    queued_rows = [
+        (idx + 2, r)
+        for idx, r in enumerate(all_records)
+        if str(r.get("Status", "")).strip().lower() == "queued"
     ]
 
+    # 2. Decide whether we even need to touch Google Keep right now
+    # Authenticate Keep if:
+    # - There are Queued rows to push to Shopping List, OR
+    # - Trigger is manual (workflow_dispatch) or repository_dispatch, OR
+    # - Scheduled check (we still check Meal Ideas unless circuit breaker is tripped)
+    keep = connect_keep(settings_ws, current_settings)
+    meal_ideas_note = None
+    keep_urls = []
+
+    if keep:
+        keep_urls, meal_ideas_note = extract_urls_from_meal_ideas(keep)
+        print(f"[KEEP] Found {len(keep_urls)} URL(s) in '{MEAL_IDEAS_TITLE}'.")
+
+    # 3. Add any brand-new URLs from Keep's Meal Ideas into the Sheet as Queued
+    now_iso = datetime.now(timezone.utc).isoformat()
+    newly_added_from_keep = set()
+
+    for url in keep_urls:
+        if url in existing_urls:
+            row_num = existing_urls[url]
+            recipes_ws.update_cell(row_num, 6, "Queued")
+            newly_added_from_keep.add(url)
+        else:
+            rec_id = "rec_" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:10]
+            new_row = [rec_id, "", url, "", "Dinner", "Queued", "[]", now_iso, "", 0, "", ""]
+            recipes_ws.append_row(new_row)
+            newly_added_from_keep.add(url)
+
+    # Refresh Sheet records after adding any Keep URLs
+    if newly_added_from_keep:
+        all_records = recipes_ws.get_all_records()
+        queued_rows = [
+            (idx + 2, r)
+            for idx, r in enumerate(all_records)
+            if str(r.get("Status", "")).strip().lower() == "queued"
+        ]
+
+    if not queued_rows:
+        print("[DONE] No queued recipes to process.")
+        if keep:
+            save_keep_state(keep)
+        return
+
+    # 4. Scrape & parse any Queued rows missing Ingredients_JSON (Persisted to Sheet BEFORE Keep write!)
+    combined_ingredients = []
+    processed_titles = []
+    processed_urls_for_keep_cleanup = set()
+
+    for row_num, rec in queued_rows:
+        url = str(rec.get("URL", "")).strip()
+        title = str(rec.get("Title", "")).strip()
+        raw_ing_json = str(rec.get("Ingredients_JSON", "")).strip()
+
+        try:
+            ingredients = json.loads(raw_ing_json) if raw_ing_json else []
+        except Exception:
+            ingredients = []
+
+        if url and not ingredients:
+            print(f"[SCRAPE] Scraping & parsing: {url}")
+            try:
+                scraped = scrape_recipe_page(url)
+                parsed = gemini_parse_single_recipe(gemini_client, url, scraped)
+                title = parsed["title"]
+                ingredients = parsed["ingredients"]
+
+                # Persist immediately to Google Sheet
+                recipes_ws.update_cell(row_num, 2, title)
+                if parsed["image_url"] and not rec.get("Image_URL"):
+                    recipes_ws.update_cell(row_num, 4, parsed["image_url"])
+                if not rec.get("Category"):
+                    recipes_ws.update_cell(row_num, 5, parsed["category"])
+                recipes_ws.update_cell(row_num, 7, json.dumps(ingredients))
+            except Exception as exc:
+                print(f"[ERROR] Failed scraping {url}: {exc}")
+                traceback.print_exc()
+                continue
+
+        if ingredients:
+            combined_ingredients.extend(ingredients)
+            processed_titles.append(title or url)
+            if url in newly_added_from_keep:
+                processed_urls_for_keep_cleanup.add(url)
+
+    if not combined_ingredients:
+        print("[WARN] Queued recipes had no extractable ingredients.")
+        if keep:
+            save_keep_state(keep)
+        return
+
+    # 5. Consolidate & sort ingredients via Gemini (Single API call)
+    shopping_items = gemini_consolidate_shopping_list(gemini_client, combined_ingredients)
+    print(f"[GEMINI] Consolidated {len(combined_ingredients)} raw lines into {len(shopping_items)} H-E-B sorted items.")
+
+    # 6. Push to Google Keep Shopping List (Only if Keep is authenticated)
+    if not keep:
+        print("[HOLD] Keep is offline/expired. Scraped recipes are safely stored as 'Queued' in Google Sheets.")
+        return
+
+    shopping_note = find_note_by_title(keep, SHOPPING_LIST_TITLE)
+    if not shopping_note:
+        print(f"[ERROR] Could not find shared Keep list '{SHOPPING_LIST_TITLE}'.")
+        return
+
+    if not isinstance(shopping_note, gkeepapi.node.List):
+        print(f"[ERROR] '{SHOPPING_LIST_TITLE}' in Keep must be a checklist (List note).")
+        return
+
+    # Idempotency check: skip items already present in unchecked Shopping List
+    existing_unchecked = {
+        re.sub(r"\s+", " ", (item.text or "").strip().lower())
+        for item in shopping_note.unchecked
+    }
+
     added_count = 0
-    updated_count = 0
+    for item_text in shopping_items:
+        norm = re.sub(r"\s+", " ", item_text.strip().lower())
+        if norm and norm not in existing_unchecked:
+            shopping_note.add(item_text, False)
+            existing_unchecked.add(norm)
+            added_count += 1
 
-    if all_new_ingredients:
-        print("Merging quantities & sorting for Wooded Acres H-E-B via Gemini...")
-        result = merge_and_sort_grocery_list(
-            gemini_client,
-            all_new_ingredients,
-            existing_unchecked_items,
-        )
+    # Check off processed URLs in Meal Ideas
+    clear_processed_urls_from_meal_ideas(meal_ideas_note, processed_urls_for_keep_cleanup)
 
-        updates_map = {
-            u["item_id"]: u["updated_text"].strip()
-            for u in result.get("updates", [])
-            if u.get("item_id") and u.get("updated_text")
-        }
-        for item in shopping_list.items:
-            if not item.checked and item.id in updates_map:
-                print(f"  Updating Keep item: '{item.text}' -> '{updates_map[item.id]}'")
-                item.text = updates_map[item.id]
-                updated_count += 1
-
-        for new_item_text in result.get("new_items", []):
-            clean_text = new_item_text.strip()
-            if clean_text:
-                print(f"  Adding Keep item: '{clean_text}'")
-                shopping_list.add(clean_text, False)
-                added_count += 1
-
-        sorted_order = [s.strip().lower() for s in result.get("sorted_all_items", []) if s.strip()]
-        if sorted_order:
-            def aisle_rank(list_item: gkeepapi.node.ListItem) -> int:
-                txt = list_item.text.strip().lower()
-                if txt in sorted_order:
-                    return sorted_order.index(txt)
-                for idx, candidate in enumerate(sorted_order):
-                    if txt in candidate or candidate in txt:
-                        return idx
-                return len(sorted_order) + 100
-
-            unchecked_now = [i for i in shopping_list.items if not i.checked]
-            unchecked_now.sort(key=aisle_rank)
-            base_sort = 9000000
-            for idx, list_item in enumerate(unchecked_now):
-                list_item.sort = base_sort - (idx * 1000)
-
-    # D. Check off processed links in Google Keep "Meal Ideas"
-    for keep_item in processed_keep_items:
-        keep_item.checked = True
-
-    # E. Sync Keep changes & update Google Sheet
+    # Commit all Keep changes in a single sync call & persist cache
     keep.sync()
-    upsert_recipes_to_sheet(apps_script_url, sheet_upserts)
-    print(f"Sync complete! Upserted {len(sheet_upserts)} recipe(s) to Google Sheet.")
+    save_keep_state(keep)
+    print(f"[KEEP] Added {added_count} new item(s) to '{SHOPPING_LIST_TITLE}'.")
 
-    # F. Send Discord Notification if enabled in Settings
-    should_notify = (
-        settings.get("discord_sunday_summary", True)
-        if is_scheduled
-        else settings.get("discord_manual_sync", False)
-    )
-    if discord_webhook_url and should_notify:
-        synced_titles = [r.get("Title", "Untitled") for r in sheet_upserts]
-        send_discord_sync_summary(
-            discord_webhook_url,
-            synced_titles,
-            added_count,
-            updated_count,
-            is_scheduled,
+    # 7. Mark Queued rows in Google Sheet as Ready & record Keep_Synced_At
+    synced_ts = datetime.now(timezone.utc).isoformat()
+    for row_num, rec in queued_rows:
+        recipes_ws.update_cell(row_num, 6, "Ready")
+        recipes_ws.update_cell(row_num, 12, synced_ts)
+
+    # 8. Send Discord summary if enabled
+    notify_manual = current_settings.get("Notify_Manual_Sync", "true").lower() == "true"
+    if TRIGGER_SOURCE != "repository_dispatch" or notify_manual:
+        recipe_bullets = "\n".join(f"• {t}" for t in processed_titles)
+        send_discord_message(
+            f"🛒 **MealSync Added {added_count} Item(s) to Shopping List**\n"
+            f"{recipe_bullets}\n\n"
+            f"Open **[MealSync]({REPO_URL})**"
         )
+
+    print("[DONE] MealSync run completed cleanly.")
 
 
 if __name__ == "__main__":
