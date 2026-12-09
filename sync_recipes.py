@@ -28,6 +28,12 @@ KEEP_STATE_PATH = ".keep_session_cache.json"
 MEAL_IDEAS_TITLE = "Meal Ideas"
 SHOPPING_LIST_TITLE = "Shopping List"
 
+ALLOWED_CATEGORIES = [
+    "Chicken", "Beef", "Pork", "Seafood", "Vegetarian",
+    "Pasta", "Soup & Stew", "Mexican", "Asian",
+    "Breakfast", "Sides & Salads", "Dessert"
+]
+
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -53,7 +59,7 @@ def send_discord_message(content: str):
 def apps_script_get() -> dict:
     if not APPS_SCRIPT_URL:
         raise RuntimeError("APPS_SCRIPT_URL environment variable is missing.")
-    resp = requests.get(APPS_SCRIPT_URL, timeout=25)
+    resp = requests.get(f"{APPS_SCRIPT_URL}?action=list", timeout=25)
     resp.raise_for_status()
     return resp.json()
 
@@ -69,6 +75,11 @@ def apps_script_post(payload: dict) -> dict:
     )
     resp.raise_for_status()
     return resp.json()
+
+
+def make_recipe_id(url: str) -> str:
+    normalized = url.strip().lower()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
 
 
 # ---------------------------------------------------------------------------
@@ -104,14 +115,26 @@ def extract_json_ld_recipe(soup: BeautifulSoup) -> dict:
                     image_val = image_val[0]
                 if isinstance(image_val, dict):
                     image_val = image_val.get("url", "")
+
+                raw_steps = item.get("recipeInstructions", [])
+                steps = []
+                if isinstance(raw_steps, list):
+                    for s in raw_steps:
+                        if isinstance(s, str) and s.strip():
+                            steps.append(s.strip())
+                        elif isinstance(s, dict) and s.get("text"):
+                            steps.append(str(s["text"]).strip())
+
                 return {
                     "title": str(item.get("name", "")).strip(),
                     "image_url": str(image_val).strip(),
+                    "prep_time": str(item.get("totalTime") or item.get("prepTime") or "").strip(),
                     "ingredients": [
                         str(i).strip()
                         for i in item.get("recipeIngredient", [])
                         if str(i).strip()
                     ],
+                    "instructions": steps,
                 }
     return {}
 
@@ -124,7 +147,9 @@ def scrape_recipe_page(url: str) -> dict:
     ld_data = extract_json_ld_recipe(soup)
     title = ld_data.get("title") or ""
     image_url = ld_data.get("image_url") or ""
+    prep_time = ld_data.get("prep_time") or ""
     raw_ingredients = ld_data.get("ingredients") or []
+    raw_instructions = ld_data.get("instructions") or []
 
     if not title:
         og_title = soup.find("meta", property="og:title")
@@ -141,33 +166,41 @@ def scrape_recipe_page(url: str) -> dict:
             image_url = og_img["content"].strip()
 
     page_text_excerpt = ""
-    if not raw_ingredients:
+    if not raw_ingredients or not raw_instructions:
         for tag in soup(["script", "style", "nav", "footer", "header"]):
             tag.decompose()
         lines = [line.strip() for line in soup.get_text("\n").splitlines() if line.strip()]
-        page_text_excerpt = "\n".join(lines[:250])
+        page_text_excerpt = "\n".join(lines[:260])
 
     return {
         "title": title,
         "image_url": image_url,
+        "prep_time": prep_time,
         "raw_ingredients": raw_ingredients,
+        "raw_instructions": raw_instructions,
         "page_text_excerpt": page_text_excerpt,
     }
 
 
 def gemini_parse_single_recipe(client: genai.Client, url: str, scraped: dict) -> dict:
     prompt = f"""
-Extract clean recipe metadata and structured ingredients from the scraped data below.
+Extract clean recipe metadata, ingredients, instructions, and 1 to 3 matching categories from the scraped data below.
+Choose categories ONLY from: {', '.join(ALLOWED_CATEGORIES)}.
+
 Return ONLY valid JSON matching this schema:
 {{
   "title": "Clean recipe title",
-  "category": "One of: Dinner, Lunch, Breakfast, Side, Dessert, Snack, Drink",
-  "ingredients": ["1 lb chicken breast", "2 cloves garlic, minced"]
+  "prep_time": "e.g. 35 mins",
+  "categories": ["Chicken", "Mexican"],
+  "ingredients": ["1 lb chicken breast", "2 cloves garlic, minced"],
+  "instructions": ["Step 1...", "Step 2..."]
 }}
 
 URL: {url}
 Scraped Title: {scraped['title']}
+Raw Prep Time: {scraped['prep_time']}
 Structured Ingredients Found: {json.dumps(scraped['raw_ingredients'])}
+Structured Instructions Found: {json.dumps(scraped['raw_instructions'])}
 Fallback Page Text:
 {scraped['page_text_excerpt'][:6000]}
 """
@@ -180,10 +213,13 @@ Fallback Page Text:
         ),
     )
     parsed = json.loads(response.text)
+    cats = [c for c in parsed.get("categories", []) if c in ALLOWED_CATEGORIES]
     return {
         "title": parsed.get("title") or scraped["title"],
-        "category": parsed.get("category") or "Dinner",
+        "prep_time": parsed.get("prep_time") or scraped["prep_time"],
+        "categories": ", ".join(cats[:3]),
         "ingredients": [str(x).strip() for x in parsed.get("ingredients", []) if str(x).strip()],
+        "instructions": [str(x).strip() for x in parsed.get("instructions", []) if str(x).strip()],
         "image_url": scraped["image_url"],
     }
 
@@ -260,7 +296,7 @@ def connect_keep(current_settings: dict):
         )
         if auth_status != "OK":
             apps_script_post({
-                "action": "update_settings",
+                "action": "save_settings",
                 "settings": {
                     "Keep_Auth_Status": "OK",
                     "Keep_Auth_Updated_At": datetime.now(timezone.utc).isoformat(),
@@ -272,7 +308,7 @@ def connect_keep(current_settings: dict):
         print(f"[ERROR] Google Keep authentication failed: {exc}")
         if auth_status != "EXPIRED":
             apps_script_post({
-                "action": "update_settings",
+                "action": "save_settings",
                 "settings": {
                     "Keep_Auth_Status": "EXPIRED",
                     "Keep_Auth_Updated_At": datetime.now(timezone.utc).isoformat(),
@@ -359,7 +395,7 @@ def main():
 
     # 1. Inspect existing Sheet recipes first (zero Keep dependency)
     existing_by_url = {
-        str(r.get("URL", "")).strip(): r
+        str(r.get("URL", "")).strip().lower(): r
         for r in recipes
         if str(r.get("URL", "")).strip()
     }
@@ -377,26 +413,42 @@ def main():
         keep_urls, meal_ideas_note = extract_urls_from_meal_ideas(keep)
         print(f"[KEEP] Found {len(keep_urls)} URL(s) in '{MEAL_IDEAS_TITLE}'.")
 
-    # 3. Queue any brand-new URLs from Keep's Meal Ideas via Apps Script
+    # 3. Queue any brand-new URLs from Keep's Meal Ideas via upsert_recipes
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     newly_added_from_keep = set()
+    upsert_batch = []
+
     for url in keep_urls:
-        if url in existing_by_url:
-            rec = existing_by_url[url]
+        norm_url = url.strip().lower()
+        if norm_url in existing_by_url:
+            rec = existing_by_url[norm_url]
             apps_script_post({
                 "action": "update_recipe",
-                "id": rec.get("ID"),
-                "updates": {"Status": "Queued"},
+                "recipe_id": rec.get("Recipe_ID"),
+                "status": "Queued",
             })
             newly_added_from_keep.add(url)
         else:
-            res = apps_script_post({
-                "action": "add_url",
-                "url": url,
+            rec_id = make_recipe_id(url)
+            host = urlparse(url).netloc.replace("www.", "")
+            upsert_batch.append({
+                "Recipe_ID": rec_id,
+                "Title": f"New Recipe ({host})",
+                "URL": url,
+                "Image_URL": "",
+                "Prep_Time": "",
+                "Ingredients_JSON": [],
+                "Instructions_JSON": [],
+                "Status": "Queued",
+                "Is_Favorite": False,
+                "Last_Planned_Date": today_str,
+                "Categories": "",
             })
-            if res.get("ok"):
-                newly_added_from_keep.add(url)
+            newly_added_from_keep.add(url)
 
-    # Refresh Sheet state if new URLs were added from Keep
+    if upsert_batch:
+        apps_script_post({"action": "upsert_recipes", "recipes": upsert_batch})
+
     if newly_added_from_keep:
         sheet_data = apps_script_get()
         recipes = sheet_data.get("recipes", [])
@@ -418,7 +470,7 @@ def main():
     processed_urls_for_keep_cleanup = set()
 
     for rec in queued_recipes:
-        rec_id = rec.get("ID")
+        rec_id = rec.get("Recipe_ID")
         url = str(rec.get("URL", "")).strip()
         title = str(rec.get("Title", "")).strip()
         raw_ing = rec.get("Ingredients_JSON", [])
@@ -441,20 +493,20 @@ def main():
                 title = parsed["title"]
                 ingredients = parsed["ingredients"]
 
-                updates = {
-                    "Title": title,
-                    "Ingredients_JSON": json.dumps(ingredients),
+                update_payload = {
+                    "action": "update_recipe",
+                    "recipe_id": rec_id,
+                    "title": title,
+                    "prep_time": parsed["prep_time"],
+                    "ingredients_json": ingredients,
+                    "instructions_json": parsed["instructions"],
                 }
                 if parsed["image_url"] and not rec.get("Image_URL"):
-                    updates["Image_URL"] = parsed["image_url"]
-                if not rec.get("Category"):
-                    updates["Category"] = parsed["category"]
+                    update_payload["image_url"] = parsed["image_url"]
+                if not rec.get("Categories") and parsed["categories"]:
+                    update_payload["categories"] = parsed["categories"]
 
-                apps_script_post({
-                    "action": "update_recipe",
-                    "id": rec_id,
-                    "updates": updates,
-                })
+                apps_script_post(update_payload)
             except Exception as exc:
                 print(f"[ERROR] Failed scraping {url}: {exc}")
                 traceback.print_exc()
@@ -510,21 +562,20 @@ def main():
     save_keep_state(keep)
     print(f"[KEEP] Added {added_count} new item(s) to '{SHOPPING_LIST_TITLE}'.")
 
-    # 7. Mark processed recipes as Ready & record Keep_Synced_At via Apps Script
+    # 7. Mark processed recipes as Planned & record Keep_Synced_At
     synced_ts = datetime.now(timezone.utc).isoformat()
     for rec_id in processed_recipe_ids:
         apps_script_post({
             "action": "update_recipe",
-            "id": rec_id,
-            "updates": {
-                "Status": "Ready",
-                "Keep_Synced_At": synced_ts,
-            },
+            "recipe_id": rec_id,
+            "status": "Planned",
+            "last_planned_date": today_str,
+            "keep_synced_at": synced_ts,
         })
 
     # 8. Send Discord summary if enabled
-    notify_manual = str(current_settings.get("Notify_Manual_Sync", "true")).lower() == "true"
-    if TRIGGER_SOURCE != "repository_dispatch" or notify_manual:
+    notify_manual = bool(current_settings.get("discord_manual_sync", False))
+    if TRIGGER_SOURCE != "workflow_dispatch" or notify_manual:
         recipe_bullets = "\n".join(f"• {t}" for t in processed_titles)
         send_discord_message(
             f"🛒 **MealSync Added {added_count} Item(s) to Shopping List**\n"
